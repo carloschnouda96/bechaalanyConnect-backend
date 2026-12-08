@@ -4,6 +4,7 @@ namespace App\Services\Usharez;
 
 use App\Services\Suppliers\SupplierApiException;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Arr;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
@@ -58,7 +59,7 @@ class UsharezClient
         return $this->get('/api/user/balance');
     }
 
-    /** GET /api/quota/admin/stock — {"success":true,"data":[{quota_size,price},…]}. Prices in LBP. */
+    /** GET /api/quota/admin/stock — {"success":true,"data":[{quota_size,price,source,cost},…]}. LBP; `price` is ours, `cost` is what usharez's supplier charges usharez (null = can't fill now). */
     public function quotaStock(): array
     {
         return $this->get('/api/quota/admin/stock');
@@ -110,6 +111,24 @@ class UsharezClient
         return $this->get('/api/v2/quota/admin/status/' . rawurlencode($jobId), envelopeCheck: false);
     }
 
+    /**
+     * GET /api/v2/quota/admin/consumption — our own recharges with how much of each
+     * package is used, as of `refreshed_at` (usharez refreshes lines through the
+     * day; no Alfa call is made). Filters: phoneNumber, status, page, per_page
+     * (max 200). {"success":true,"data":[{phone_number,quota_size,consumption,
+     * consumption_unit,consumption_percentage,remaining,status,purchased_at,
+     * refreshed_at,allocated_admin,jobId}],"meta":{page,per_page,total,last_page}}.
+     */
+    public function quotaConsumption(array $filters = []): array
+    {
+        $query = array_filter(
+            Arr::only($filters, ['phoneNumber', 'status', 'page', 'per_page']),
+            fn ($v) => $v !== null && $v !== ''
+        );
+
+        return $this->get('/api/v2/quota/admin/consumption', $query);
+    }
+
     /** POST /api/alfa-gifts/purchase — `service` is the gift's NAME, not an id. */
     public function purchaseGift(string $service, string $recipientPhoneNumber, int $qty): array
     {
@@ -134,11 +153,14 @@ class UsharezClient
         return $this->interpret($response, 'GET', $path, indeterminateOnUnknown: false, envelopeCheck: $envelopeCheck);
     }
 
-    /** Writes never auto-retry — a repeated allocate would double-charge. */
+    /**
+     * Writes never auto-retry — a repeated allocate would double-charge.
+     * usharez asks for a client timeout of at least 60 s on allocate.
+     */
     private function post(string $path, array $body): array
     {
         try {
-            $response = $this->request()->timeout(45)->post($path, $body);
+            $response = $this->request()->timeout(60)->post($path, $body);
         } catch (ConnectionException $e) {
             throw new UsharezIndeterminateException("Usharez POST {$path} outcome unknown: {$e->getMessage()}");
         }

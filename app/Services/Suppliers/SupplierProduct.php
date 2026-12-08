@@ -42,6 +42,13 @@ class SupplierProduct
          * no details", which leaves whatever is stored untouched.
          */
         public ?array $details = null,
+        /**
+         * Staff-only record of what the supplier offers for this row (usharez
+         * quota: source, price and cost in LBP, every competing row). Stored in
+         * products_variations.supplier_offer, which is hidden from the public
+         * payload. null = "this run has none", which keeps what is stored.
+         */
+        public ?array $supplierOffer = null,
     ) {
     }
 }

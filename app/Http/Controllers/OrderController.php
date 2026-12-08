@@ -6,6 +6,8 @@ use App\FixedSetting;
 use App\Order;
 use App\Services\Orders\OrderPlacement;
 use App\Services\Orders\OrderPlacementException;
+use App\Services\Suppliers\Connectors\UsharezConnector;
+use App\Services\Suppliers\SupplierRegistry;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -86,6 +88,31 @@ class OrderController extends Controller
         }
 
         return response()->json($order);
+    }
+
+    /**
+     * Package usage for an approved usharez quota order (GET /api/v2/quota/admin/
+     * consumption, matched on the order's jobId). `usage` is null for every other
+     * order, and when usharez has nothing to say — the page simply hides the card.
+     * `$locale` first: a {locale} route fills parameters positionally.
+     */
+    public function getOrderUsage($locale, $id, SupplierRegistry $registry)
+    {
+        $order = Order::where('users_id', auth()->id())->where('id', $id)->first();
+
+        if (!$order) {
+            return response()->json(['message' => __('api.orders.not_found'), 'code' => 'not_found'], 404);
+        }
+
+        $usage = null;
+        if ((int) $order->statuses_id === Order::STATUS_APPROVED && $order->external_source === 'usharez') {
+            $connector = $registry->get('usharez');
+            if ($connector instanceof UsharezConnector) {
+                $usage = $connector->quotaUsage($order);
+            }
+        }
+
+        return response()->json(['usage' => $usage]);
     }
 
     public function saveOrder(Request $request, OrderPlacement $placement)

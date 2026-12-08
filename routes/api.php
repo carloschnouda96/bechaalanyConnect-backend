@@ -191,6 +191,8 @@ Route::middleware('auth:sanctum', 'locale')->prefix('{locale}')->group(function 
     // One order, scoped to its owner (404, not 403, if it isn't theirs — see
     // OrderController::getUserOrder). Backs the order status page's poll-while-pending.
     Route::get('/user/orders/{id}', [OrderController::class, 'getUserOrder'])->whereNumber('id');
+    // Quota package usage for an approved usharez order (null for any other order).
+    Route::get('/user/orders/{id}/usage', [OrderController::class, 'getOrderUsage'])->whereNumber('id');
 
     //Get User Credits
     Route::get('/user/credits', [CreditsController::class, 'getUserCredits']);

@@ -63,6 +63,8 @@ class ProductsVariation extends Model  implements TranslatableContract
         'cost_price',
         'profit_percentage',
         'supplier_status',
+        // usharez's price and own cost per offer — staff only.
+        'supplier_offer',
     ];
 
     // NOTE: money casts (price => decimal:2) are deliberately NOT added here yet.
@@ -77,6 +79,7 @@ class ProductsVariation extends Model  implements TranslatableContract
         // Sync-owned customer-facing service details (1xpanel), shipped to the
         // storefront as-is — no cost data in it, unlike its external_* siblings.
         'external_details' => 'array',
+        'supplier_offer' => 'array',
         'manual_price' => 'boolean',
         'manual_product' => 'boolean',
         'profit_percentage' => 'decimal:3',
