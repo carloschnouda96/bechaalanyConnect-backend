@@ -648,6 +648,10 @@ class SupplierCatalogSync
         if ($dto->details !== null) {
             $variation->external_details = $dto->details;
         }
+        // Same rule, staff-only (hidden from the public payload: it carries cost).
+        if ($dto->supplierOffer !== null) {
+            $variation->supplier_offer = $dto->supplierOffer;
+        }
         // A zero price is not for sale, whatever the feed says: suppliers do list rows at 0,
         // and a sub-cent cost rounds down to $0.00. A later sync with a real price, or a
         // manual price, puts it back on sale with no admin action.

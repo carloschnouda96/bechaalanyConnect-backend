@@ -1004,6 +1004,7 @@ CREATE TABLE `products_variations` (
   `external_type` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `external_qty_values` json DEFAULT NULL,
   `external_details` json DEFAULT NULL,
+  `supplier_offer` json DEFAULT NULL,
   `supplier_status` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `unit_amount` int(10) unsigned DEFAULT NULL,
   `min_quantity` int(11) DEFAULT NULL,

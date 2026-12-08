@@ -16,6 +16,7 @@ use App\Services\Usharez\UsharezBusinessException;
 use App\Services\Usharez\UsharezClient;
 use App\Services\Usharez\UsharezIndeterminateException;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -163,16 +164,30 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
     }
 
     /**
-     * {"success":true,"data":[{"quota_size":"67 GB","price":2220000},…]}
+     * {"success":true,"data":[{"quota_size":"22 GB","price":900000,"source":"supplier","cost":800000},…]}
+     *
+     * `price` is what usharez charges us (LBP), and the only price read.
+     * With an admin token each row also says where usharez would fill it from:
+     * `source` `own` (usharez's own lines, `cost` 0) or `supplier` (its lines are
+     * out and usharez buys from ITS supplier, `cost` = what that supplier charges
+     * usharez). `cost` null on a supplier row means nobody can fill that package
+     * right now, so it is reported unavailable (out_of_stock) — selling it would
+     * charge the customer for an allocate that fast-fails. Kept for staff in
+     * `supplier_offer`.
      *
      * `quota_size` is a display string but allocate wants a number, and 16.5 / 5.5
      * are fractional — so the numeric value is parsed out and re-encoded into
      * external_id while the original label stays as the product name.
+     *
+     * One variation per size. The docs list a size once, but if the feed ever
+     * repeats one we cannot choose which row allocate uses (it takes only a
+     * size), so the rows are merged: on sale if any row can be filled, priced at
+     * the highest fillable `price`, and every row kept in `supplier_offer.offers`.
      */
     private function fetchQuotaFamily(): array
     {
         $rows = $this->extractList($this->client->quotaStock());
-        $out = [];
+        $bySize = [];
 
         foreach ($rows as $raw) {
             if (!is_array($raw)) {
@@ -181,30 +196,73 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
 
             $label = trim((string) $this->firstString($raw, ['quota_size', 'quotaSize', 'size', 'name']));
             $size = $this->parseQuotaSize($label);
-            $price = $this->firstNumeric($raw, ['price', 'amount', 'cost']);
+            // Never `cost`: that is what usharez's supplier charges usharez, not us.
+            $price = $this->firstNumeric($raw, ['price', 'amount']);
 
             if ($size === null || $size <= 0 || $price === null) {
                 Log::warning('Usharez quota row skipped (unparseable)', ['row' => $raw]);
                 continue;
             }
 
+            $source = $this->firstString($raw, ['source']);
+            $cost = $this->firstNumeric($raw, ['cost']);
+
+            $bySize[$this->formatQuotaSize($size)][] = [
+                'label' => $label,
+                'offer' => [
+                    'quota_size' => $label,
+                    'source' => $source !== null ? strtolower(trim($source)) : null,
+                    'price_lbp' => $price,
+                    'cost_lbp' => $cost,
+                ],
+            ];
+        }
+
+        $out = [];
+        foreach ($bySize as $key => $entries) {
+            $offers = array_column($entries, 'offer');
+            // Highest price first: that row sets our cost.
+            usort($offers, fn ($a, $b) => $b['price_lbp'] <=> $a['price_lbp']);
+            $fillable = array_values(array_filter($offers, fn ($o) => $this->quotaOfferFillable($o)));
+            $chosen = $fillable[0] ?? $offers[0];
+
+            if (count($offers) > 1) {
+                Log::warning('Usharez quota size listed more than once; priced at the highest', [
+                    'quota_size' => $key,
+                    'offers' => $offers,
+                ]);
+            }
+
             $out[] = new SupplierProduct(
-                externalId: self::FAMILY_QUOTA . ':' . $this->formatQuotaSize($size),
-                name: $label,
+                externalId: self::FAMILY_QUOTA . ':' . $key,
+                name: $entries[0]['label'],
                 categoryExternalId: self::CATEGORY_QUOTA,
                 categoryName: 'Internet Quota Bundles',
                 categoryImage: null,
-                unitCost: $this->toUsd((float) $price, 'lbp'),
-                // Presence in the stock list implies availability (no flag returned).
-                available: true,
+                unitCost: $this->toUsd((float) $chosen['price_lbp'], 'lbp'),
+                // No availability flag: listed = available, unless the only rows
+                // are supplier-sourced with no cost (usharez can't fill them now).
+                available: $fillable !== [],
                 productTypeId: self::PRODUCT_TYPE_TELECOM,
                 // allocate() has no qty parameter — one allocation per order.
                 qtyValues: ['min' => 1, 'max' => 1],
                 externalType: self::FAMILY_QUOTA,
+                supplierOffer: [
+                    'source' => $chosen['source'],
+                    'price_lbp' => $chosen['price_lbp'],
+                    'cost_lbp' => $chosen['cost_lbp'],
+                    'offers' => $offers,
+                ],
             );
         }
 
         return $out;
+    }
+
+    /** A supplier-sourced row with `cost` null is one usharez cannot fill right now. */
+    private function quotaOfferFillable(array $offer): bool
+    {
+        return !($offer['source'] === 'supplier' && $offer['cost_lbp'] === null);
     }
 
     /**
@@ -487,6 +545,62 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
 
         $order->code = '<ul><li>' . e(trim((string) $number)) . '</li></ul>'
             . '<p data-note="' . self::NOTE_TEXT_1323 . '"></p>';
+    }
+
+    /**
+     * How much of a delivered quota package is used, from
+     * GET /api/v2/quota/admin/consumption. Only for a v2 quota order
+     * (`quota:{jobId}`): the row is matched on that jobId, never on the phone
+     * number alone, because one line can hold several of our recharges.
+     *
+     * null = nothing to show (not a quota job, no matching row, or usharez could
+     * not be reached). Cached per order for 10 minutes: usharez itself only
+     * refreshes the figures a few times a day.
+     */
+    public function quotaUsage(Order $order): ?array
+    {
+        [$family, $jobId] = $this->parseExternalId((string) $order->external_order_id);
+        if ($family !== self::FAMILY_QUOTA || !preg_match(self::JOB_ID_PATTERN, $jobId) || !$this->isConfigured()) {
+            return null;
+        }
+
+        $phone = $this->normalizePhone($order->recipient_phone_number ?: $order->recipient_user);
+        if ($phone === null) {
+            return null;
+        }
+
+        return Cache::remember("usharez-usage:{$order->id}", now()->addMinutes(10), function () use ($order, $phone, $jobId) {
+            try {
+                $rows = $this->extractList($this->client->quotaConsumption([
+                    'phoneNumber' => $phone,
+                    'per_page' => 200,
+                ]));
+            } catch (\Throwable $e) {
+                Log::warning('Usharez consumption lookup failed', ['order_id' => $order->id, 'error' => $e->getMessage()]);
+
+                return null;
+            }
+
+            foreach ($rows as $row) {
+                if (is_array($row) && (string) ($row['jobId'] ?? $row['job_id'] ?? '') === $jobId) {
+                    return [
+                        'quota_size' => is_numeric($row['quota_size'] ?? null) ? (float) $row['quota_size'] : null,
+                        'used' => is_numeric($row['consumption'] ?? null) ? (float) $row['consumption'] : null,
+                        'remaining' => is_numeric($row['remaining'] ?? null) ? (float) $row['remaining'] : null,
+                        'unit' => is_string($row['consumption_unit'] ?? null) ? $row['consumption_unit'] : 'GB',
+                        'percentage' => is_numeric($row['consumption_percentage'] ?? null)
+                            ? max(0.0, min(100.0, (float) $row['consumption_percentage']))
+                            : null,
+                        // completed (active) | requested (waiting for the line holder) | processing
+                        'status' => is_string($row['status'] ?? null) ? strtolower($row['status']) : null,
+                        'purchased_at' => $row['purchased_at'] ?? null,
+                        'refreshed_at' => $row['refreshed_at'] ?? null,
+                    ];
+                }
+            }
+
+            return null;
+        });
     }
 
     /** The balance endpoint reports LBP; normalised to USD for comparability. */

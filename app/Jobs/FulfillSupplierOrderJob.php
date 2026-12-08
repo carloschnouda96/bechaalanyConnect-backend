@@ -26,6 +26,13 @@ class FulfillSupplierOrderJob implements ShouldQueue
 
     public int $tries = 6;
 
+    /**
+     * Beats the worker's default 60 s: usharez asks for a 60 s client timeout on
+     * allocate, so a slow POST must not be killed mid-request. Kept under the
+     * queue's retry_after (90) so a running job is never handed to a second worker.
+     */
+    public int $timeout = 85;
+
     /** Seconds before attempts 2..6. A rate-limited supplier asks for up to an hour. */
     public function backoff(): array
     {

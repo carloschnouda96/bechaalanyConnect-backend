@@ -89,6 +89,64 @@
                 </div>
             @endif
 
+            {{-- Read-only: what the supplier currently offers (usharez quota source / price /
+                 cost). Read from the model, since supplier_offer is hidden from toArray(). --}}
+            @php
+                $supplierOffer = isset($row) && $isSupplier
+                    ? optional(\App\ProductsVariation::withoutGlobalScopes()->find($row['id']))->supplier_offer
+                    : null;
+                $lbp = fn ($n) => $n === null ? '—' : number_format((float) $n, 0, '.', ',') . ' LBP';
+            @endphp
+            @if (is_array($supplierOffer) && $supplierOffer)
+                <div class="border rounded p-3 mb-4">
+                    <p class="pe-section-title font-weight-bold text-uppercase text-muted mb-2">Supplier offer</p>
+                    <dl class="row mb-0">
+                        <dt class="col-sm-4">Source</dt>
+                        <dd class="col-sm-8">{{ $supplierOffer['source'] ?? '—' }}</dd>
+                        <dt class="col-sm-4">Supplier price (what we pay)</dt>
+                        <dd class="col-sm-8">
+                            {{ $lbp($supplierOffer['price_lbp'] ?? null) }}
+                            @if (filled($row['cost_price'] ?? null))
+                                <span class="text-muted">&middot; ${{ $fmt($row['cost_price']) }}</span>
+                            @endif
+                        </dd>
+                        <dt class="col-sm-4">Filled from</dt>
+                        <dd class="col-sm-8">
+                            @if (($supplierOffer['source'] ?? null) === 'own')
+                                usharez's own lines
+                            @elseif (($supplierOffer['source'] ?? null) === 'supplier')
+                                usharez's supplier &middot;
+                                @if (($supplierOffer['cost_lbp'] ?? null) === null)
+                                    <strong class="text-danger">can't be filled right now</strong> (sold out on the storefront)
+                                @else
+                                    costs usharez {{ $lbp($supplierOffer['cost_lbp']) }}
+                                @endif
+                            @else
+                                —
+                            @endif
+                        </dd>
+                    </dl>
+                    @if (count($supplierOffer['offers'] ?? []) > 1)
+                        <p class="small text-muted mt-3 mb-1">
+                            usharez lists this size more than once. Allocation can't choose between them,
+                            so the highest price it can fill is used as our cost.
+                        </p>
+                        <table class="table table-sm mb-0">
+                            <thead><tr><th>Source</th><th>Price</th><th>usharez's cost</th></tr></thead>
+                            <tbody>
+                                @foreach ($supplierOffer['offers'] as $offer)
+                                    <tr>
+                                        <td>{{ $offer['source'] ?? '—' }}</td>
+                                        <td>{{ $lbp($offer['price_lbp'] ?? null) }}</td>
+                                        <td>{{ $lbp($offer['cost_lbp'] ?? null) }}</td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    @endif
+                </div>
+            @endif
+
             {{-- 1 · Product --}}
             <p class="pe-section-title font-weight-bold text-uppercase text-muted mb-2">Product</p>
             <div class="form-group">
