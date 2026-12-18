@@ -25,6 +25,12 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // The CMS `image` rule accepts an SVG only on a request GuardCmsUploads vetted.
+        \Illuminate\Support\Facades\Validator::resolver(
+            fn ($translator, $data, $rules, $messages, $attributes) =>
+                new \App\Validation\CmsValidator($translator, $data, $rules, $messages, $attributes)
+        );
+
         // Many sources failing on one admin: staff are told. Nothing refuses the admin on it.
         \Illuminate\Support\Facades\Event::listen(\Illuminate\Auth\Events\Failed::class, function ($event) {
             if ($event->guard !== 'admin') {
