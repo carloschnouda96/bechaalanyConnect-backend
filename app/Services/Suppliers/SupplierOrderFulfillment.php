@@ -3,13 +3,12 @@
 namespace App\Services\Suppliers;
 
 use App\CreditLedgerEntry;
-use App\Http\Controllers\NotificationController;
 use App\Models\User;
 use App\Order;
 use App\ProductsVariation;
 use App\Services\Credits\CreditLedger;
 use App\Services\Credits\DuplicateLedgerEntryException;
-use App\Services\Reseller\OrderWebhooks;
+use App\Services\Orders\OrderOutcomeNotifier;
 use App\Services\Suppliers\Contracts\ParksBeforeWrite;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -189,7 +188,9 @@ class SupplierOrderFulfillment
         if ($order->external_status === SupplierOrderResult::COMPLETED
             && $previous !== SupplierOrderResult::COMPLETED
             && (int) $order->statuses_id === Order::STATUS_APPROVED) {
-            OrderWebhooks::orderFinalized((int) $order->id);
+            // The supplier really delivered: this, not the admin's approval, is when the
+            // customer is told (and a reseller's webhook fires).
+            app(OrderOutcomeNotifier::class)->delivered((int) $order->id, OrderOutcomeNotifier::TRIGGER_SUPPLIER_COMPLETED);
         }
 
         // The supplier delivered something the customer has already been refunded for. The code
@@ -203,6 +204,71 @@ class SupplierOrderFulfillment
                 'external_order_id' => $order->external_order_id,
             ]);
         }
+    }
+
+    /**
+     * Record that the supplier delivered, outside the normal poll: a staff member
+     * confirmed it by hand (Supplier health) or a Bycel purchase was assigned to the
+     * order. Optionally stores the delivered code and supplier id.
+     *
+     * No status precondition, so a Bycel PIN can still be recorded on an order that was
+     * rejected meanwhile (staff reconcile it and re-approve). Returns the external status
+     * it replaced, or null when nothing changed because it was already COMPLETED.
+     */
+    public function recordDelivery(Order $order, ?string $codeHtml = null, ?string $externalOrderId = null): ?string
+    {
+        return DB::transaction(function () use ($order, $codeHtml, $externalOrderId) {
+            $locked = Order::withoutGlobalScope('cms_draft_flag')->where('id', $order->id)->lockForUpdate()->first();
+
+            if (!$locked || $locked->external_status === SupplierOrderResult::COMPLETED) {
+                return null;
+            }
+
+            $previous = (string) $locked->external_status;
+
+            if ($codeHtml !== null) {
+                $locked->code = $codeHtml;
+            }
+            if ($externalOrderId !== null) {
+                $locked->external_order_id = $externalOrderId;
+            }
+            $locked->external_status = SupplierOrderResult::COMPLETED;
+            $locked->save();
+
+            $order->setRawAttributes($locked->getAttributes(), true);
+
+            return $previous;
+        });
+    }
+
+    /**
+     * recordDelivery() plus the customer message. The customer is told only when the
+     * order is Approved: a Rejected order that the supplier delivered anyway gets its
+     * message when staff re-approve it (OrdersController::notify sees COMPLETED).
+     */
+    public function markCompleted(
+        Order $order,
+        string $trigger,
+        bool $notifyCustomer = true,
+        ?int $adminId = null,
+        ?string $codeHtml = null,
+        ?string $externalOrderId = null
+    ): bool {
+        if ($this->recordDelivery($order, $codeHtml, $externalOrderId) === null) {
+            return false;
+        }
+
+        if ((int) $order->statuses_id === Order::STATUS_APPROVED) {
+            app(OrderOutcomeNotifier::class)->delivered((int) $order->id, $trigger, $notifyCustomer, $adminId);
+        } else {
+            Log::critical('Supplier order completed after the order was rejected — reconcile manually', [
+                'order_id' => $order->id,
+                'source' => $order->external_source,
+                'external_order_id' => $order->external_order_id,
+            ]);
+        }
+
+        return true;
     }
 
     private function refund(Order $order): void
@@ -266,24 +332,10 @@ class SupplierOrderFulfillment
             return;
         }
 
-        // Notify the customer (in-app) that the supplier cancelled their order and
-        // the credits were returned. Only fires on the real APPROVED→REJECTED transition.
+        // Tell the customer (in-app and email) that the supplier could not deliver and the
+        // credits were returned, and a reseller by webhook. Only on the real transition.
         if ($refunded) {
-            OrderWebhooks::orderFinalized((int) $refunded->id);
-
-            try {
-                NotificationController::createOrderNotification(
-                    $refunded->users_id,
-                    $refunded->id,
-                    $refunded->total_price,
-                    'supplier_cancelled',
-                );
-            } catch (\Throwable $e) {
-                Log::error('Order cancellation notification failed', [
-                    'order_id' => $order->id,
-                    'error' => $e->getMessage(),
-                ]);
-            }
+            app(OrderOutcomeNotifier::class)->rejected((int) $refunded->id, OrderOutcomeNotifier::TRIGGER_SUPPLIER_FAILED);
         }
     }
 }

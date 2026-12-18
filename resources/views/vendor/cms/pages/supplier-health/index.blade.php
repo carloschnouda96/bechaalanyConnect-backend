@@ -135,7 +135,7 @@
         <p class="text-muted">
             The request to the supplier gave no definite answer, or never finished. It is not sent
             again and not refunded automatically. Check the supplier's panel: if there is no order,
-            reject it on the order page to refund the customer.
+            reject it on the order page to refund the customer. If it was delivered, mark it delivered here.
         </p>
         @if ($parked->isEmpty())
             <p class="text-success mb-0">None.</p>
@@ -143,7 +143,7 @@
             <div class="table-responsive">
                 <table class="table table-hover">
                     <thead>
-                        <tr><th>Order</th><th>Customer</th><th>Supplier</th><th class="text-right">Total</th><th>Placed</th></tr>
+                        <tr><th>Order</th><th>Customer</th><th>Supplier</th><th class="text-right">Total</th><th>Placed</th><th>If the supplier did deliver</th></tr>
                     </thead>
                     <tbody>
                         @foreach ($parked as $order)
@@ -153,6 +153,22 @@
                                 <td>{{ $order->external_source }}</td>
                                 <td class="text-right">{{ number_format((float) $order->total_price, 2) }}</td>
                                 <td>{{ optional($order->created_at)->format('Y-m-d H:i') }}</td>
+                                <td style="min-width:260px;">
+                                    <form method="post" action="{{ url($prefix . '/supplier-health/orders/' . $order->id . '/mark-delivered') }}"
+                                          onsubmit="return confirm('Mark order #{{ $order->id }} as delivered? It can no longer be rejected and refunded afterwards.')">
+                                        @csrf
+                                        <input type="hidden" name="_method" value="PUT">
+                                        <input type="text" name="reason" class="form-control form-control-sm mb-1" maxlength="500" required
+                                               placeholder="Reason (kept in the log)">
+                                        <textarea name="code" class="form-control form-control-sm mb-1" rows="2" maxlength="5000"
+                                                  placeholder="Code, if any (one per line)"></textarea>
+                                        <input type="hidden" name="notify_customer" value="0">
+                                        <label class="d-block mb-1" style="font-size:.85rem;">
+                                            <input type="checkbox" name="notify_customer" value="1" checked> Notify customer
+                                        </label>
+                                        <button class="btn btn-sm btn-primary">Mark delivered</button>
+                                    </form>
+                                </td>
                             </tr>
                         @endforeach
                     </tbody>

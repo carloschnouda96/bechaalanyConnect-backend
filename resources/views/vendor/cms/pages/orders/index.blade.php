@@ -55,6 +55,7 @@
                  happen. --}}
             @include('cms::pages/_partials/bulk-status', [
                 'bulkStatusUrl' => url(config('hellotree.cms_route_prefix') . '/orders/bulk-status'),
+                'bulkNotifyToggle' => true,
                 'bulkStatuses' => [
                     \App\Order::STATUS_APPROVED => 'Approved',
                     \App\Order::STATUS_REJECTED => 'Rejected',

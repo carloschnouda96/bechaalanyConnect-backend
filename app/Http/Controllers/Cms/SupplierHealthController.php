@@ -146,14 +146,23 @@ class SupplierHealthController extends Controller
         $order = Order::withoutGlobalScope('cms_draft_flag')->find($record->order_id);
         if ($order) {
             $pin = trim((string) ($live['PinCode'] ?? ''));
-            if ($pin !== '') {
-                // orders.code must contain <li> elements or the storefront renders nothing.
-                $order->code = '<ul><li>' . e($pin) . '</li></ul>'
-                    . (!empty($live['Serial']) ? '<p>Serial: ' . e((string) $live['Serial']) . '</p>' : '');
-            }
-            $order->external_order_id = $record->family . ':' . $merchantPurchaseId;
-            $order->external_status = SupplierOrderResult::COMPLETED;
-            $order->save();
+            // orders.code must contain <li> elements or the storefront renders nothing.
+            $codeHtml = $pin !== ''
+                ? '<ul><li>' . e($pin) . '</li></ul>'
+                    . (!empty($live['Serial']) ? '<p>Serial: ' . e((string) $live['Serial']) . '</p>' : '')
+                : null;
+
+            // Recorded as delivered, and the customer told if the order is still Approved.
+            // On a Rejected order it only records the PIN and COMPLETED, so staff can
+            // reconcile it and re-approve.
+            app(SupplierOrderFulfillment::class)->markCompleted(
+                $order,
+                'bycel_claim',
+                true,
+                auth('admin')->id(),
+                $codeHtml,
+                $record->family . ':' . $merchantPurchaseId
+            );
         }
 
         return back()->with('success', "Bycel row {$merchantPurchaseId} assigned to order #{$record->order_id}.");
@@ -268,6 +277,55 @@ class SupplierHealthController extends Controller
         FulfillSupplierOrderJob::dispatch($order->id);
 
         return back()->with('success', "Order #{$id} queued for fulfillment.");
+    }
+
+    /**
+     * Staff confirm the supplier delivered an order that never reports back (a parked
+     * order, or one stuck pending). Records COMPLETED and an optional code, and tells the
+     * customer unless "Notify customer" is switched off. Once delivered, the order can
+     * no longer be rejected and refunded (StatusChangeRefusedException), so the reason
+     * is required and logged with the admin.
+     */
+    public function markDelivered(Request $request, $id, SupplierOrderFulfillment $fulfillment)
+    {
+        $data = $request->validate([
+            // An unchecked checkbox sends nothing, so the form posts a hidden 0 first.
+            'notify_customer' => ['required', 'boolean'],
+            'reason' => ['required', 'string', 'max:500'],
+            'code' => ['nullable', 'string', 'max:5000'],
+        ]);
+
+        $order = Order::withoutGlobalScope('cms_draft_flag')->find($id);
+
+        if (!$order) {
+            return back()->with('success', 'Order not found.');
+        }
+
+        if ((int) $order->statuses_id !== Order::STATUS_APPROVED
+            || (int) $order->credits_applied_status !== Order::STATUS_APPROVED
+            || !in_array($order->external_status, [null, '', SupplierOrderResult::PENDING], true)
+            || blank($order->external_source)) {
+            return back()->with('success', "Order #{$id} is not an approved supplier order waiting on its supplier, so it cannot be marked delivered.");
+        }
+
+        // orders.code must contain <li> elements or the storefront renders nothing.
+        $lines = array_values(array_filter(array_map('trim', preg_split('/\R/', (string) ($data['code'] ?? '')))));
+        $codeHtml = $lines
+            ? '<ul>' . implode('', array_map(fn ($line) => '<li>' . e($line) . '</li>', $lines)) . '</ul>'
+            : null;
+
+        $adminId = auth('admin')->id();
+
+        $fulfillment->markCompleted($order, 'admin_mark_delivered', (bool) $data['notify_customer'], $adminId, $codeHtml);
+
+        Log::warning('Order marked delivered by hand', [
+            'order_id' => $order->id,
+            'admin_id' => $adminId,
+            'reason' => $data['reason'],
+            'notify_customer' => (bool) $data['notify_customer'],
+        ]);
+
+        return back()->with('success', "Order #{$id} marked as delivered.");
     }
 
     /**

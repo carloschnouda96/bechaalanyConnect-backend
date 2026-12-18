@@ -53,6 +53,7 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     // never reached the supplier. PUT so AdminMiddleware maps it to `edit` rights.
     Route::get('/supplier-health', 'App\Http\Controllers\Cms\SupplierHealthController@index');
     Route::put('/supplier-health/retry/{id}', 'App\Http\Controllers\Cms\SupplierHealthController@retry')->whereNumber('id');
+    Route::put('/supplier-health/orders/{id}/mark-delivered', 'App\Http\Controllers\Cms\SupplierHealthController@markDelivered')->whereNumber('id');
     // "Sync now": run one supplier's catalog sync immediately instead of waiting for the
     // hourly cron. {key} is checked against SupplierRegistry::enabled() in the controller.
     Route::put('/supplier-health/sync/{key}', 'App\Http\Controllers\Cms\SupplierHealthController@sync')

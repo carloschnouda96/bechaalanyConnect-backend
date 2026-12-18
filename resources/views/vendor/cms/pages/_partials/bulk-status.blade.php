@@ -15,7 +15,8 @@
     `add` permission and PUT to `edit`, so a POST here would wrongly demand create
     rights to change a status.
 
-    Expects: $bulkStatusUrl, $bulkStatuses (id => label), and $page.
+    Expects: $bulkStatusUrl, $bulkStatuses (id => label), and $page. Optional: $bulkNotifyToggle
+    adds a "Notify customer" checkbox (orders only).
 --}}
 @if (($page['edit'] ?? true) || !request()->get('admin')['admin_role_id'])
     @if (request()->get('admin')['cms_pages'][$page['route']]['permissions']['edit'] ?? true)
@@ -41,6 +42,12 @@
                     <option value="{{ $id }}">{{ $label }}</option>
                 @endforeach
             </select>
+            @if (!empty($bulkNotifyToggle))
+                <input type="hidden" name="notify_customer" value="0">
+                <label class="mb-0 ml-1" style="font-size:.85rem;white-space:nowrap;">
+                    <input type="checkbox" name="notify_customer" value="1" checked> Notify customer
+                </label>
+            @endif
             <button type="submit" class="btn btn-success btn-sm">Apply</button>
         </form>
 

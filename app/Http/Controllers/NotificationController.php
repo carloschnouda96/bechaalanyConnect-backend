@@ -601,11 +601,13 @@ class NotificationController extends Controller
      * Separate from createOrderNotification() above, which is the supplier's
      * auto-cancellation and says something different.
      */
-    public static function createOrderStatusNotification($userId, $orderId, $newStatus, $previousStatus, $amount = null)
+    public static function createOrderStatusNotification($userId, $orderId, $newStatus, $previousStatus, $amount = null, $messageKey = null)
     {
         $approved = (int) $newStatus === \App\Order::STATUS_APPROVED;
 
-        $key = $approved ? 'notifications.order_approved' : 'notifications.order_rejected';
+        // The type stays order_approved so the storefront needs no change; only the words
+        // differ, and OrderOutcomeNotifier passes the "delivered" wording.
+        $key = $messageKey ?? ($approved ? 'notifications.order_approved' : 'notifications.order_rejected');
 
         UserNotification::create([
             'users_id' => $userId,

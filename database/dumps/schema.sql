@@ -849,6 +849,31 @@ CREATE TABLE `migrations` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=67 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `order_customer_notifications`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `order_customer_notifications` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `order_id` int(10) unsigned NOT NULL,
+  `kind` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `idempotency_key` varchar(191) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `trigger` varchar(40) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `notify_customer` tinyint(1) NOT NULL DEFAULT '1',
+  `webhook_queued_at` timestamp NULL DEFAULT NULL,
+  `in_app_at` timestamp NULL DEFAULT NULL,
+  `mail_queued_at` timestamp NULL DEFAULT NULL,
+  `mailed_at` timestamp NULL DEFAULT NULL,
+  `sending_until` timestamp NULL DEFAULT NULL,
+  `mail_attempts` smallint(10) unsigned NOT NULL DEFAULT '0',
+  `mail_error` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `actor_admin_id` int(10) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `order_customer_notifications_idempotency_key_unique` (`idempotency_key`),
+  KEY `order_customer_notifications_order_id_index` (`order_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `orders`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;

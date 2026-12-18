@@ -136,6 +136,12 @@ class CronController extends Controller
                 Artisan::call('bycel:reconcile', ['--auto-fail' => true]);
             }
 
+            // Order emails that never went out. No schedule:run in production, so it rides
+            // on the five-minute poll.
+            if ($action === 'check-orders') {
+                Artisan::call('orders:outcome-mail:retry');
+            }
+
             if ($action === 'sync') {
                 Artisan::call('cache:prune-expired');
             }

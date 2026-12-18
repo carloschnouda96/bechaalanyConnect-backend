@@ -29,6 +29,7 @@ return [
     'kyc_rejected' => 'Your verification documents were rejected. Please resubmit your documents.',
 
     'order_approved' => 'Your order has been approved. Open My Orders to see your code or delivery details.',
+    'order_completed' => 'Your order is complete. Open My Orders to see your code or delivery details.',
     'order_rejected' => 'Your order was rejected and the credits have been returned to your balance.',
     'order_cancelled' => 'Your order was cancelled by the supplier and your credits have been refunded.',
 
