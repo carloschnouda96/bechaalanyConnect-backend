@@ -6,12 +6,15 @@
     "license": "MIT",
     "require": {
         "php": "^8.3",
+        "bacon/bacon-qr-code": "^3.0",
         "guzzlehttp/guzzle": "^7.2",
         "hellotreedigital/cms": "^1.0",
         "laravel/framework": "^13.0",
         "laravel/sanctum": "^4.0",
         "laravel/socialite": "^5.21",
-        "laravel/tinker": "^3.0"
+        "laravel/tinker": "^3.0",
+        "mpdf/mpdf": "^8.3",
+        "pragmarx/google2fa": "^9.1"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",
