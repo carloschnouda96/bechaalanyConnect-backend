@@ -62,10 +62,9 @@ class SessionController extends Controller
         /** @var \App\Models\User $user */
         $user = Auth::user();
         RateLimiter::clear($failureKey);
-        $token = $user->createToken('api-token')->plainTextToken;
-        // Reload relations so translatable fields (like user_types.title) resolve in the current locale
-        $user->loadRecentActivity()->loadMissing(['user_types.priceVariations']);
-        return response()->json(['token' => $token, 'user' => $user], 200);
+        // The password was right, so the failure budget is cleared above. A second factor, when the
+        // account has one, is asked for by the gate; wrong codes never count against that budget.
+        return app(\App\Services\TwoFactor\LoginGate::class)->complete($user, \App\Services\TwoFactor\LoginGate::VIA_PASSWORD, request());
     }
 
     private function recordLoginFailure(string $failureKey, string $email): void

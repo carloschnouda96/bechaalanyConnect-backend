@@ -116,6 +116,8 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     Route::post('/products', 'App\Http\Controllers\Cms\ProductEditorController@store');
     Route::post('/products/{id}/variations', 'App\Http\Controllers\Cms\ProductEditorController@addVariation')->whereNumber('id');
     Route::put('/products/{id}/prices', 'App\Http\Controllers\Cms\ProductEditorController@prices')->whereNumber('id');
+    // Which user types may see this product and each of its variations (CatalogVisibility).
+    Route::put('/products/{id}/visibility', 'App\Http\Controllers\Cms\ProductEditorController@visibility')->whereNumber('id');
     // "Add supplier plans": gather supplier variations into a product staff created
     // (VariationPlacementObserver locks each one there), and send one back.
     Route::get('/products/{id}/attachable-variations', 'App\Http\Controllers\Cms\ProductEditorController@attachableVariations')->whereNumber('id');
@@ -141,6 +143,15 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
      | permission, and an import can create products, so `add` is the honest right to
      | require. `/preview` is registered before the bare POST so the two do not overlap.
      */
+    /*
+     | Sales report (task 07). All GET and all literal, so no {id} wildcard can swallow them.
+     | Browse opens the page; read produces an output (see CmsAdminMiddleware).
+     */
+    Route::get('/orders-report', 'App\Http\Controllers\Cms\OrdersReportController@index');
+    Route::get('/orders-report/print', 'App\Http\Controllers\Cms\OrdersReportController@print');
+    Route::get('/orders-report/pdf', 'App\Http\Controllers\Cms\OrdersReportController@pdf');
+    Route::get('/orders-report/csv', 'App\Http\Controllers\Cms\OrdersReportController@csv');
+
     Route::get('/catalog-import', 'App\Http\Controllers\Cms\CatalogImportController@index');
     Route::get('/catalog-import/export', 'App\Http\Controllers\Cms\CatalogImportController@export');
     Route::post('/catalog-import/preview', 'App\Http\Controllers\Cms\CatalogImportController@preview');
@@ -163,6 +174,13 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     Route::put('/credits-transfer/{id}', 'App\Http\Controllers\Cms\CreditsController@update')->whereNumber('id');
     Route::put('/users/{id}', 'App\Http\Controllers\Cms\UsersController@update')->whereNumber('id');
 
+    // An admin's own second factor (the `profile` segment needs no cms_pages row) and the super-admin page.
+    Route::get('/profile/two-factor', 'App\Http\Controllers\Cms\AdminTwoFactorProfileController@show')->name('admin-2fa-profile');
+    Route::put('/profile/two-factor/enrol', 'App\Http\Controllers\Cms\AdminTwoFactorProfileController@enrol');
+    Route::put('/profile/two-factor/recovery-codes', 'App\Http\Controllers\Cms\AdminTwoFactorProfileController@regenerate');
+    Route::get('/admin-security', 'App\Http\Controllers\Cms\AdminSecurityController@index');
+    Route::put('/admin-security/{id}/reset-two-factor', 'App\Http\Controllers\Cms\AdminSecurityController@reset')->whereNumber('id');
+
     // A record tied to money must be rejected before it can be deleted.
     Route::delete('/orders/{id}', 'App\Http\Controllers\Cms\GuardedRecordDeleteController@destroyOrders');
     Route::delete('/credits-transfer/{id}', 'App\Http\Controllers\Cms\GuardedRecordDeleteController@destroyTransfers');
@@ -171,6 +189,9 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     // The only way staff change a balance by hand: through the ledger, with a reason.
     Route::get('/users/{id}/balance', 'App\Http\Controllers\Cms\UserBalanceController@show')->whereNumber('id');
     Route::put('/users/{id}/balance', 'App\Http\Controllers\Cms\UserBalanceController@adjust')->whereNumber('id');
+    // Staff reset of a customer's two-factor (lost phone and recovery codes).
+    Route::get('/users/{id}/two-factor', 'App\Http\Controllers\Cms\UserTwoFactorController@show')->whereNumber('id');
+    Route::put('/users/{id}/two-factor', 'App\Http\Controllers\Cms\UserTwoFactorController@reset')->whereNumber('id');
 
     /*
      | Vendor CRUD actions refused outright (registered after — and so over — the vendor's

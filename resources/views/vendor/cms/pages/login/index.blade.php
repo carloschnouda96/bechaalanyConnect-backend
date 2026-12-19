@@ -1,4 +1,4 @@
-{{-- Published copy of the vendor login. The form's method, CSRF token and field names are unchanged. --}}
+{{-- Published copy of the vendor login. The form's method, CSRF token and field names are unchanged. The POST is now handled by AdminLoginController (two steps, task 14). --}}
 @extends('cms::layouts/main')
 
 @section('main-content')

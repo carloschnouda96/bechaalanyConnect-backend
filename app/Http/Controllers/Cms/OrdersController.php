@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use App\Support\CmsDraftFlag;
+use App\Support\PhoneNumber;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\NotificationController;
@@ -62,6 +63,45 @@ class OrdersController extends Controller
         }
     }
 
+    /**
+     * The recipient number is a plain text field here. Changing it is how staff correct a
+     * customer's typo, but it must still be a Lebanese mobile (stored in the one shape the
+     * connectors read), and never after a supplier has the order: the supplier would hold
+     * the old number while the order claimed the new one.
+     */
+    private function guardRecipientPhone(Request $request, int $id): void
+    {
+        if (!$request->has('recipient_phone_number')) {
+            return;
+        }
+
+        $order = Order::withoutGlobalScope('cms_draft_flag')->find($id);
+        $new = trim((string) $request->input('recipient_phone_number'));
+        $current = trim((string) ($order->recipient_phone_number ?? ''));
+
+        if (!$order || $new === $current) {
+            return;
+        }
+
+        if (filled($order->external_order_id)) {
+            throw ValidationException::withMessages([
+                'recipient_phone_number' => ['A supplier already has this order; its number can no longer be changed here.'],
+            ]);
+        }
+
+        if ($new === '') {
+            return;
+        }
+
+        if (!PhoneNumber::isLebaneseMobile($new)) {
+            throw ValidationException::withMessages([
+                'recipient_phone_number' => ['Enter a Lebanese mobile number, for example 03 123 456 or 71 123 456.'],
+            ]);
+        }
+
+        $request->merge(['recipient_phone_number' => PhoneNumber::toLebaneseNational($new)]);
+    }
+
     public function update(Request $request, $id)
     {
         // Validated before the vendor write so an out-of-range status is rejected
@@ -77,6 +117,8 @@ class OrdersController extends Controller
 
         // The vendor's draft flag skips its validation and nulls any field left out.
         CmsDraftFlag::strip($request);
+
+        $this->guardRecipientPhone($request, (int) $id);
 
         $redirect = $this->cmsPageController->update($request, $id, 'orders', 'App\Order', self::class);
 

@@ -50,6 +50,7 @@ class Order extends Model
 
     protected $casts = [
         'external_response' => 'array',
+        'recipient_inputs' => 'array',
     ];
 
     /**

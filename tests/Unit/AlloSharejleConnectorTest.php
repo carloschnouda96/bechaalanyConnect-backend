@@ -124,6 +124,24 @@ class AlloSharejleConnectorTest extends TestCase
             && str_contains($r->url(), 'qty=2'));
     }
 
+    public function test_a_phone_product_sends_the_customers_number_as_the_player_id(): void
+    {
+        Http::fake(['*' => Http::response(['status' => 'OK', 'data' => ['order_id' => 'ID_phone', 'status' => 'wait']], 200)]);
+
+        $order = $this->order();
+        $order->recipient_user = null;
+        $order->recipient_phone_number = '03123456';
+
+        (new AlloSharejleConnector())->placeOrder($order, $this->variation());
+
+        Http::assertSent(fn ($r) => str_contains($r->url(), 'playerId=03123456'));
+
+        config(['services.allosharejle.phone_format' => 'e164']);
+        (new AlloSharejleConnector())->placeOrder($order, $this->variation());
+
+        Http::assertSent(fn ($r) => str_contains($r->url(), 'playerId=%2B9613123456'));
+    }
+
     public function test_check_order_maps_statuses(): void
     {
         $body = [];

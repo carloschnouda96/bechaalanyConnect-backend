@@ -49,6 +49,9 @@ return [
         // Multiplier applied to the supplier's amount/quantity when calling
         // newOrder. Leave at 1 unless the live API expects a different unit.
         'qty_multiplier' => env('YASSEN_QTY_MULTIPLIER', 1),
+        // Shape of a phone number sent as `playerId` for phone products: national8 (03123456),
+        // strip_leading_zero, intl961 or e164. Unconfirmed with the supplier.
+        'phone_format' => env('YASSEN_PHONE_FORMAT', 'national8'),
     ],
 
     /*
@@ -56,11 +59,36 @@ return [
     | extends YassenConnector). Token is a secret, .env only. No-op until
     | ALLOSHAREJLE_SYNC_ENABLED=true with a token set.
     */
+    /*
+    | Top Up (topupapp.net) B2B API v2. Bearer token; every call asks for USD. The server's
+    | egress IP must be whitelisted by Top Up (a 403 means it is not, and is never a refund).
+    */
+    'topupapp' => [
+        'base_url' => env('TOPUPAPP_BASE_URL', 'https://topupapp.net/api/v2/b2b'),
+        'token'    => env('TOPUPAPP_API_TOKEN'),
+        'enabled'  => env('TOPUPAPP_SYNC_ENABLED', false),
+        'region_id' => env('TOPUPAPP_REGION_ID'),
+        'search'   => env('TOPUPAPP_CATALOG_SEARCH'),
+        'timeout_get' => env('TOPUPAPP_TIMEOUT_GET', 30),
+        'timeout_preview' => env('TOPUPAPP_TIMEOUT_PREVIEW', 20),
+        // Under the fulfil job's 85 s together with the preview.
+        'timeout_post' => env('TOPUPAPP_TIMEOUT_POST', 60),
+        // An order is refused (not sent) when the live price is this % above the stored cost.
+        'price_tolerance_pct' => env('TOPUPAPP_PRICE_TOLERANCE_PCT', 2),
+        'low_balance_usd' => env('TOPUPAPP_LOW_BALANCE_USD', 50),
+        // Off until the shape of a delivered code is confirmed with Top Up.
+        'vouchers_enabled' => env('TOPUPAPP_VOUCHERS_ENABLED', false),
+        'phone_format' => env('TOPUPAPP_PHONE_FORMAT', 'national8'),
+        'max_catalog_pages' => env('TOPUPAPP_MAX_CATALOG_PAGES', 50),
+        'group_categories_by_default' => false,
+    ],
+
     'allosharejle' => [
         'base_url' => env('ALLOSHAREJLE_BASE_URL', 'https://api.allosharejle.com'),
         'token'    => env('ALLOSHAREJLE_API_TOKEN'),
         'enabled'  => env('ALLOSHAREJLE_SYNC_ENABLED', false),
         'qty_multiplier' => env('ALLOSHAREJLE_QTY_MULTIPLIER', 1),
+        'phone_format' => env('ALLOSHAREJLE_PHONE_FORMAT', 'national8'),
     ],
 
     /*
@@ -133,6 +161,36 @@ return [
         // 'national8' keeps the operator's leading zero (03123456);
         // 'strip_leading_zero' sends 3123456. Confirm with the first live order.
         'phone_format' => env('USHAREZ_PHONE_FORMAT', 'national8'),
+    ],
+
+    /*
+    | Optional two-factor for storefront customers (task 13). The CMS has its own settings.
+    */
+    'two_factor' => [
+        'issuer' => env('TWO_FACTOR_ISSUER', 'Bechaalany Connect'),
+        'remember_days' => (int) env('TWO_FACTOR_REMEMBER_DAYS', 30),
+        'challenge_ttl' => 600,
+        'challenge_attempts' => 5,
+    ],
+
+    /*
+    | The second usharez account (Mobile Zone), linked to the primary one. Same API, its own
+    | token. No default URL or token: it stays unconfigured until both are set. The LBP rate is
+    | shared with the primary (fixed_settings.usharez_lbp_per_usd) unless USHAREZ_MZ_LBP_PER_USD.
+    */
+    'usharez-mz' => [
+        'base_url' => env('USHAREZ_MZ_BASE_URL'),
+        'token'    => env('USHAREZ_MZ_API_KEY'),
+        'enabled'  => env('USHAREZ_MZ_SYNC_ENABLED', false),
+        'lbp_per_usd' => env('USHAREZ_MZ_LBP_PER_USD', env('USHAREZ_LBP_PER_USD', 89500)),
+        'quota_enabled' => env('USHAREZ_MZ_QUOTA_ENABLED', true),
+        'quota_async' => env('USHAREZ_MZ_QUOTA_ASYNC', true),
+        'gifts_enabled'  => env('USHAREZ_MZ_GIFTS_ENABLED', true),
+        'gifts_currency' => env('USHAREZ_MZ_GIFTS_CURRENCY', 'usd'),
+        'gift_max_qty'   => env('USHAREZ_MZ_GIFT_MAX_QTY', 10),
+        'phone_format' => env('USHAREZ_MZ_PHONE_FORMAT', 'national8'),
+        // Added to names and category names so "Internet Quota Bundles" is not listed twice.
+        'name_suffix' => env('USHAREZ_MZ_NAME_SUFFIX', ' (Mobile Zone)'),
     ],
 
     /*

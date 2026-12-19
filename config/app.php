@@ -127,6 +127,10 @@ return [
 
     'cipher' => 'AES-256-CBC',
 
+    // After an APP_KEY rotation, list the old key(s) here (comma separated) so encrypted values
+    // (two-factor secrets, webhook secrets) stay readable.
+    'previous_keys' => array_filter(explode(',', (string) env('APP_PREVIOUS_KEYS', ''))),
+
     /*
     |--------------------------------------------------------------------------
     | Maintenance Mode Driver

@@ -69,6 +69,7 @@ class SchemaManifest
 
             'products_variations' => [
                 'columns' => [
+                    'input_fields' => ['type' => 'json', 'null' => true],
                     'price' => ['type' => 'decimal(12,3)', 'null' => false, 'default' => '0.000'],
                     'profit_percentage' => ['type' => 'decimal(8,3)', 'null' => true],
                     // cost_price is deliberately absent: it stays DOUBLE so sub-cent
@@ -100,6 +101,8 @@ class SchemaManifest
                     'lbp_per_usd' => ['type' => 'decimal(20,4)', 'null' => true],
                     'usharez_lbp_per_usd' => ['type' => 'decimal(20,4)', 'null' => true],
                     'default_profit_percentage' => ['type' => 'decimal(8,3)', 'null' => false, 'default' => '0.000'],
+                    // Accounting rate for the sales report; registered as `double`.
+                    'report_lbp_per_usd' => ['type' => 'decimal(20,4)', 'null' => true],
                 ],
             ],
 
@@ -112,13 +115,19 @@ class SchemaManifest
             'orders' => [
                 'columns' => [
                     'external_response' => ['type' => 'json', 'null' => true],
+                    'recipient_inputs' => ['type' => 'json', 'null' => true],
                     // Money. The CMS can only express `decimal`, which means
                     // decimal(8,2) — a $999,999.99 ceiling. Restored to the real
                     // width here after every page save.
                     'total_price' => ['type' => 'decimal(12,3)', 'null' => false, 'default' => '0.000'],
                     'credits_applied_status' => ['type' => 'tinyint(3) unsigned', 'null' => true],
+                    // Task 07 cost snapshot. Registered as `double`, which the vendor round-trips
+                    // without narrowing; the real width is restored here.
+                    'cost_total' => ['type' => 'decimal(16,6)', 'null' => true],
                 ],
                 'indexes' => [
+                    // Period scans for the sales report (the (users_id, created_at) index cannot serve an all-customer range).
+                    'orders_created_at_index' => ['columns' => ['created_at'], 'unique' => false],
                     // The fulfillment re-entry guard. Losing this unique constraint
                     // would allow a retried job to place a duplicate supplier order.
                     'orders_external_order_uuid_unique' => ['columns' => ['external_order_uuid'], 'unique' => true],

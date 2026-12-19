@@ -50,6 +50,12 @@
                     class="btn btn-outline-secondary btn-sm">Deleted records</a>
             @endif
 
+            {{-- Sales report (print / PDF / CSV). Carries only the id filters; the report validates them itself. --}}
+            @if (!empty(request()->get('admin')['cms_pages']['orders-report']['permissions']['browse']) || !request()->get('admin')['admin_role_id'])
+                <a href="{{ url(config('hellotree.cms_route_prefix') . '/orders-report?' . http_build_query(\App\Http\Requests\Cms\OrdersReportRequest::fromListFilters(request()->query()))) }}"
+                    class="btn btn-outline-primary btn-sm">Print / export</a>
+            @endif
+
             {{-- Bulk approve/reject. Routes through the same credit logic as editing a
                  single order, so refunds, re-debits and supplier fulfillment all still
                  happen. --}}

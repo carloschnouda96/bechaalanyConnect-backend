@@ -30,6 +30,9 @@ return [
         'min_quantity' => 'الحد الأدنى لهذا المنتج هو :min.',
         'max_quantity' => 'الحد الأقصى لهذا المنتج هو :max.',
         'invalid_phone' => 'أدخل رقم هاتف صالحًا (من 7 إلى 15 رقمًا، مع علامة + اختيارية في البداية).',
+        'invalid_lebanese_mobile' => 'أدخل رقم هاتف لبناني محمول صالحًا، مثل 03 123 456 أو 71 123 456.',
+        'recipient_invalid' => 'أدخل :label صالحًا.',
+        'recipient_field_required' => ':label مطلوب لهذا المنتج.',
     ],
 
     'credits' => [

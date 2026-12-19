@@ -34,6 +34,9 @@ return [
         'min_quantity' => 'The minimum for this product is :min.',
         'max_quantity' => 'The maximum for this product is :max.',
         'invalid_phone' => 'Enter a valid phone number (7-15 digits, optional leading +).',
+        'invalid_lebanese_mobile' => 'Enter a Lebanese mobile number, for example 03 123 456 or 71 123 456.',
+        'recipient_invalid' => 'Enter a valid :label.',
+        'recipient_field_required' => ':label is required for this product.',
     ],
 
     'credits' => [

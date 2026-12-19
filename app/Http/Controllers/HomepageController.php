@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\BannerSwiper;
 use App\HomepageSetting;
 use App\Product;
+use App\Services\Catalog\CatalogAudience;
 use App\SeoPage;
 
 class HomepageController extends Controller
@@ -20,7 +21,7 @@ class HomepageController extends Controller
         $categories = $homepageSettings
             ? $homepageSettings->homepage_categories()->where('categories.is_active', 1)->get()->makeHidden('pivot')
             : collect();
-        $latest_products = Product::orderBy('created_at', 'desc')->listable()->take(4)->get();
+        $latest_products = Product::orderBy('created_at', 'desc')->listableFor(CatalogAudience::fromRequest(request()))->take(4)->get();
         $seo = SeoPage::where('slug', 'home')->first();
 
         return response()->json([

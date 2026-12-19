@@ -30,6 +30,10 @@ class OrderPresenter
             'total_price' => round((float) $order->total_price, 3),
             'recipient_user' => $order->recipient_user,
             'recipient_phone_number' => $order->recipient_phone_number,
+            // What checkout asked and what was answered, key => value (additive).
+            'recipient_inputs' => is_array($order->recipient_inputs)
+                ? collect($order->recipient_inputs)->pluck('value', 'key')->all()
+                : (object) [],
             // Codes are only released once the order is completed, exactly as the
             // storefront shows them.
             'codes' => (int) $order->statuses_id === Order::STATUS_APPROVED ? self::codes($order->code) : [],

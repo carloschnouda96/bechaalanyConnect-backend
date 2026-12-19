@@ -139,7 +139,7 @@ class ResellerApiTest extends TestCase
             ->json('data');
 
         $this->assertEquals(7.00, $data['price']);
-        $this->assertSame(['id', 'product_id', 'product_name', 'name', 'type', 'description', 'price', 'pricing_unit', 'unit_label', 'min_quantity', 'max_quantity', 'required_fields'], array_keys($data));
+        $this->assertSame(['id', 'product_id', 'product_name', 'name', 'type', 'description', 'price', 'pricing_unit', 'unit_label', 'min_quantity', 'max_quantity', 'custom_amount', 'required_fields', 'inputs'], array_keys($data));
     }
 
     public function test_product_list_contains_sellable_variations(): void

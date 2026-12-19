@@ -25,7 +25,9 @@ use Illuminate\Support\Str;
  *     status-tracking only: Completed/In progress/Awaiting/Partial stay APPROVED,
  *     Canceled/Fail → refund + REJECTED.
  *
- * All synced Swift products are product_type_id = 1 (recipient/link field).
+ * All synced Swift products are product_type_id = 1 (recipient/link field), but checkout asks
+ * for a WhatsApp number (declared per row through SupplierProduct::$inputs) and it is sent as
+ * `link`.
  */
 class SwiftConnector implements SupplierConnector, ParksBeforeWrite
 {
@@ -81,6 +83,9 @@ class SwiftConnector implements SupplierConnector, ParksBeforeWrite
                 productTypeId: 1,
                 qtyValues: $this->qtyValues($raw['min'] ?? null, $raw['max'] ?? null),
                 externalType: $type,
+                // Every Swift service is an account or subscription delivered to a
+                // WhatsApp number, not a game user id. Sent to Swift as `link` all the same.
+                inputs: [['key' => 'recipient_user', 'kind' => 'whatsapp', 'required' => true]],
             );
         }
 

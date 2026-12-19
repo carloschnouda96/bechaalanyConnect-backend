@@ -41,7 +41,15 @@ class AdminsController extends VendorAdminsController
     {
         $this->refuseIfSuperAdmin($id);
 
-        return parent::destroy($id);
+        $response = parent::destroy($id);
+        // Their second factor goes with them (no foreign key: the event trail stays).
+        foreach (array_filter(explode(',', (string) $id), 'ctype_digit') as $deleted) {
+            if (! Admin::whereKey((int) $deleted)->exists()) {
+                app(\App\Services\Cms\AdminTwoFactorService::class)->disable((int) $deleted);
+            }
+        }
+
+        return $response;
     }
 
     /** $id can be a comma-separated list: the vendor's bulk delete uses the same route. */

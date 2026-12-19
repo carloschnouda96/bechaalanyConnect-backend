@@ -147,11 +147,6 @@ class SocialiteController extends Controller
 
         RegisteredUserController::forgetPendingSignup($claims['email']);
 
-        $token = $user->createToken('auth_token')->plainTextToken;
-
-        return response()->json([
-            'token' => $token,
-            'user' => $user,
-        ]);
+        return app(\App\Services\TwoFactor\LoginGate::class)->complete($user, \App\Services\TwoFactor\LoginGate::VIA_GOOGLE, $request);
     }
 }

@@ -54,6 +54,7 @@ class SupplierTest extends TestCase
         $this->assertSame('Movie Streaming Services', $netflix->categoryName);
         $this->assertSame('movie-streaming-services', $netflix->categoryExternalId);
         $this->assertSame(1, $netflix->productTypeId);                 // recipient/link field
+        $this->assertSame([['key' => 'recipient_user', 'kind' => 'whatsapp', 'required' => true]], $netflix->inputs); // checkout asks for WhatsApp
         $this->assertTrue($netflix->available);                        // presence implies available
         $this->assertSame(['min' => 1, 'max' => 1], $netflix->qtyValues);
 

@@ -52,6 +52,8 @@ class CredentialRevocation
 
         $keys = ApiKey::where('user_id', $user->id)->whereNull('revoked_at')->update(['revoked_at' => now()]);
         $webhooks = ApiWebhook::where('user_id', $user->id)->delete();
+        // A remembered browser belongs to the old password. Two-factor itself stays on: a reset proves only the inbox.
+        app(\App\Services\TwoFactor\RememberedDevices::class)->forgetAll($user->id);
 
         return $keys > 0 || $webhooks > 0;
     }

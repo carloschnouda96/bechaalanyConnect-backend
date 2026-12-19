@@ -52,12 +52,15 @@ class SupplierHealthController extends Controller
                 'configured' => $this->safely(fn () => $connector->isConfigured(), false),
                 'balance' => $this->balanceFor($connector),
                 'credit_line' => $this->creditLineFor($connector),
+                'low_balance_threshold' => \App\Services\Suppliers\LowBalanceAlert::threshold($key),
                 'orders_pending' => Order::where('external_source', $key)->where('external_status', 'pending')->count(),
                 'orders_unplaced' => Order::where('external_source', $key)
                     ->where('statuses_id', Order::STATUS_APPROVED)
                     ->whereNull('external_order_id')
                     ->count(),
                 'orders_failed' => Order::where('external_source', $key)->where('external_status', 'failed')->count(),
+                // Written by SyncSupplierCatalogCommand; the hourly cron has no flash of its own.
+                'last_sync' => Cache::get('supplier-sync:last:' . $key),
             ];
         }
 
@@ -248,14 +251,25 @@ class SupplierHealthController extends Controller
         set_time_limit(0);
         ignore_user_abort(true);
 
+        // The 1xpanel feed alone is a 43 MB page to parse; the command line gets a bigger
+        // limit than most FPM pools, and a fatal here is what left the lock held.
+        $current = ini_parse_quantity((string) ini_get('memory_limit'));
+        if ($current > 0 && $current < 512 * 1024 * 1024) {
+            @ini_set('memory_limit', '512M');
+        }
+
         $exitCode = Artisan::call("{$key}:sync");
         $output = trim(Artisan::output());
 
         Log::info('Supplier sync started from the CMS', ['supplier' => $key, 'exit_code' => $exitCode]);
 
+        // Finished, but some rows were refused: shown amber with the reasons, not green.
+        $last = Cache::get('supplier-sync:last:' . $key);
+        $warn = $exitCode === 0 && is_array($last) && (($last['issue_count'] ?? 0) > 0 || ($last['summary']['errors'] ?? 0) > 0);
+
         return back()
             ->with('success', $exitCode === 0 ? ucfirst($key) . ' sync finished.' : ucfirst($key) . ' sync failed — see the details below.')
-            ->with('supplier_sync_output', ['key' => $key, 'ok' => $exitCode === 0, 'text' => $output]);
+            ->with('supplier_sync_output', ['key' => $key, 'ok' => $exitCode === 0, 'warn' => $warn, 'text' => $output]);
     }
 
     public function retry(Request $request, $id)

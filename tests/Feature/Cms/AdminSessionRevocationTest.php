@@ -14,6 +14,14 @@ use Tests\TestCase;
  */
 class AdminSessionRevocationTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // These cover the password-bound session itself; the two-factor sign-in and stamp have their
+        // own tests (TwoFactor/AdminTwoFactorTest).
+        config(['admin_two_factor.enabled' => false]);
+    }
+
     private function admin(): Admin
     {
         $admin = new Admin();

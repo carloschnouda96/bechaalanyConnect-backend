@@ -72,6 +72,7 @@ class SupplierSyncNowTest extends TestCase
             ->assertSessionHas('supplier_sync_output', [
                 'key' => 'swift',
                 'ok' => true,
+                'warn' => false,
                 'text' => 'Syncing swift catalog & prices…',
             ]);
     }

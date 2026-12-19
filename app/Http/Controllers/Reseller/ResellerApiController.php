@@ -8,7 +8,9 @@ use App\Models\User;
 use App\Order;
 use App\Product;
 use App\ProductsVariation;
+use App\Services\Catalog\CatalogAudience;
 use App\Services\Orders\OrderPlacement;
+use App\Services\Orders\RecipientInputs;
 use App\Services\Orders\OrderPlacementException;
 use App\Services\Reseller\OrderPresenter;
 use Illuminate\Http\JsonResponse;
@@ -54,9 +56,13 @@ class ResellerApiController extends Controller
     public function products(Request $request): JsonResponse
     {
         $user = $request->user();
+        $audience = CatalogAudience::forUser($user);
 
-        $products = Product::listable()
-            ->with(['variations' => fn ($q) => $q->sellable()->orderBy('ht_pos')])
+        // Only what this reseller's user type may see, and only their own tier prices.
+        $products = Product::listableFor($audience)
+            ->with(['variations' => fn ($q) => $q->sellable()->visibleToVariation($audience)
+                ->with(ProductsVariation::ownTierPrices($audience))
+                ->orderBy('ht_pos')])
             ->orderBy('ht_pos')
             ->get();
 
@@ -77,7 +83,11 @@ class ResellerApiController extends Controller
 
     public function product(Request $request, $variationId): JsonResponse
     {
-        $variation = ProductsVariation::sellable()->with('product')->find((int) $variationId);
+        $audience = CatalogAudience::forUser($request->user());
+        $variation = ProductsVariation::sellable()
+            ->visibleTo($audience)
+            ->with(['product'] + ProductsVariation::ownTierPrices($audience))
+            ->find((int) $variationId);
 
         if (!$variation) {
             return $this->error('not_found', 'Variation not found or not for sale.', 404);
@@ -93,7 +103,11 @@ class ResellerApiController extends Controller
                 'variation_id' => ['required', 'integer'],
                 'quantity' => ['required', 'integer', 'min:1', 'max:' . OrderController::MAX_COINS],
                 'recipient_user' => ['nullable', 'string', 'max:255'],
-                'recipient_phone_number' => ['nullable', 'string', 'regex:/^\+?[0-9]{7,15}$/'],
+                // Spaces, dashes and Arabic digits are allowed here; RecipientInputs validates the number
+                // for the product that is actually being ordered.
+                'recipient_phone_number' => ['nullable', 'string', 'max:32'],
+                'recipient_fields' => ['nullable', 'array', 'max:10'],
+                'recipient_fields.*' => ['nullable', 'string', 'max:255'],
                 // Required here (optional on the storefront): an integration that
                 // retries on a timeout must be able to do so without paying twice.
                 'client_order_id' => ['required', 'string', 'max:191'],
@@ -108,6 +122,7 @@ class ResellerApiController extends Controller
                 'quantity' => $data['quantity'],
                 'recipient_user' => $data['recipient_user'] ?? null,
                 'recipient_phone_number' => $data['recipient_phone_number'] ?? null,
+                'recipient_fields' => $data['recipient_fields'] ?? [],
             ], [
                 'source' => 'api',
                 'client_order_id' => $data['client_order_id'],
@@ -181,11 +196,18 @@ class ResellerApiController extends Controller
             'unit_label' => $type === Product::TYPE_COIN ? $variation->unit_label : null,
             'min_quantity' => $variation->minOrderQuantity(),
             'max_quantity' => $variation->maxOrderQuantity(),
+            // false = one fixed quota (quantity must be 1); true = quantity is a free amount in
+            // [min_quantity, max_quantity]. `type` can say `coin` for both on one product.
+            'custom_amount' => $variation->isCustomAmount(),
             'required_fields' => match ($type) {
                 Product::TYPE_PHONE => ['recipient_phone_number'],
                 Product::TYPE_USER_ID, Product::TYPE_COIN, Product::TYPE_SOCIAL => ['recipient_user'],
                 default => [],
             },
+            // Everything checkout asks for, including inputs a supplier declares (a
+            // WhatsApp number, a server). `required_fields` above is unchanged so existing
+            // integrations keep sending the same field.
+            'inputs' => array_map(fn ($spec) => $spec->toArray(), RecipientInputs::for($variation)),
         ];
     }
 

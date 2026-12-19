@@ -606,8 +606,8 @@ DROP TABLE IF EXISTS `fixed_settings`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `fixed_settings` (
-  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
-  `cms_draft_flag` int(11) NOT NULL DEFAULT '0',
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `cms_draft_flag` int NOT NULL DEFAULT '0',
   `whatsapp_number` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `logo` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `dark_mode_logo` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -617,6 +617,16 @@ CREATE TABLE `fixed_settings` (
   `usharez_lbp_per_usd` decimal(20,4) DEFAULT NULL,
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+  `company_legal_name` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company_legal_name_ar` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company_address` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company_address_ar` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company_mof_number` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company_vat_number` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company_commercial_register` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company_phone` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `company_email` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `report_lbp_per_usd` decimal(20,4) DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -645,6 +655,8 @@ CREATE TABLE `fixed_settings_translations` (
   `buy_now_button` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+  `whatsapp_number_label` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `whatsapp_number_placeholder` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `translatable_id_1747059873` (`fixed_setting_id`),
   CONSTRAINT `translatable_id_1747059873` FOREIGN KEY (`fixed_setting_id`) REFERENCES `fixed_settings` (`id`) ON DELETE CASCADE
@@ -878,16 +890,19 @@ DROP TABLE IF EXISTS `orders`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `orders` (
-  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
-  `cms_draft_flag` int(11) NOT NULL DEFAULT '0',
-  `users_id` int(10) unsigned DEFAULT NULL,
-  `product_variation_id` int(10) unsigned NOT NULL,
-  `quantity` int(11) DEFAULT NULL,
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `cms_draft_flag` int NOT NULL DEFAULT '0',
+  `users_id` int unsigned DEFAULT NULL,
+  `product_variation_id` int unsigned NOT NULL,
+  `quantity` int DEFAULT NULL,
   `total_price` decimal(12,3) NOT NULL DEFAULT '0.000',
+  `cost_total` decimal(16,6) DEFAULT NULL,
+  `cost_source` varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `recipient_user` longtext COLLATE utf8mb4_unicode_ci,
   `recipient_phone_number` longtext COLLATE utf8mb4_unicode_ci,
-  `statuses_id` int(10) unsigned NOT NULL,
-  `credits_applied_status` tinyint(3) unsigned DEFAULT NULL,
+  `recipient_inputs` json DEFAULT NULL,
+  `statuses_id` int unsigned NOT NULL,
+  `credits_applied_status` tinyint unsigned DEFAULT NULL,
   `code` longtext COLLATE utf8mb4_unicode_ci,
   `external_source` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `external_order_id` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -898,18 +913,20 @@ CREATE TABLE `orders` (
   `updated_at` timestamp NULL DEFAULT NULL,
   `deleted_at` timestamp NULL DEFAULT NULL,
   `client_order_id` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `last_polled_at` timestamp NULL DEFAULT NULL,
   `source` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT 'storefront',
-  PRIMARY KEY (`id`),
+  `last_polled_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`) USING BTREE,
   UNIQUE KEY `orders_external_order_uuid_unique` (`external_order_uuid`),
   UNIQUE KEY `orders_user_client_order_unique` (`users_id`,`client_order_id`),
+  KEY `orders_users_id_foreign` (`users_id`) USING BTREE,
   KEY `orders_user_created_index` (`users_id`,`created_at`),
   KEY `orders_statuses_id_index` (`statuses_id`),
   KEY `orders_product_variation_id_index` (`product_variation_id`),
+  KEY `orders_created_at_index` (`created_at`),
   CONSTRAINT `orders_product_variation_id_foreign` FOREIGN KEY (`product_variation_id`) REFERENCES `products_variations` (`id`),
   CONSTRAINT `orders_statuses_id_foreign` FOREIGN KEY (`statuses_id`) REFERENCES `statuses` (`id`),
   CONSTRAINT `orders_users_id_foreign` FOREIGN KEY (`users_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB AUTO_INCREMENT=8 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=48 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `personal_access_tokens`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
@@ -1029,6 +1046,7 @@ CREATE TABLE `products_variations` (
   `external_type` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `external_qty_values` json DEFAULT NULL,
   `external_details` json DEFAULT NULL,
+  `input_fields` json DEFAULT NULL,
   `supplier_offer` json DEFAULT NULL,
   `supplier_status` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `unit_amount` int(10) unsigned DEFAULT NULL,
@@ -1320,6 +1338,73 @@ CREATE TABLE `users` (
   CONSTRAINT `users_verification_statuses_id_foreign` FOREIGN KEY (`verification_statuses_id`) REFERENCES `verification_statuses` (`id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=21 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `admin_two_factor`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `admin_two_factor` (
+  `admin_id` int(10) unsigned NOT NULL,
+  `secret` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `recovery_codes` text COLLATE utf8mb4_unicode_ci,
+  `confirmed_at` timestamp NULL DEFAULT NULL,
+  `last_used_timestep` bigint(20) unsigned DEFAULT NULL,
+  `recovery_codes_generated_at` timestamp NULL DEFAULT NULL,
+  `session_epoch` int(10) unsigned NOT NULL DEFAULT '0',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`admin_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `admin_two_factor_events`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `admin_two_factor_events` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `admin_id` int(10) unsigned NOT NULL,
+  `admin_email` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `actor_admin_id` int(10) unsigned DEFAULT NULL,
+  `actor_type` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'self',
+  `event` varchar(40) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `ip` varchar(45) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `user_agent` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `meta` json DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `admin_two_factor_events_admin_id_index` (`admin_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `user_two_factor`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `user_two_factor` (
+  `user_id` int(10) unsigned NOT NULL,
+  `secret` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `recovery_codes` text COLLATE utf8mb4_unicode_ci,
+  `confirmed_at` timestamp NULL DEFAULT NULL,
+  `last_used_timestep` bigint(20) unsigned DEFAULT NULL,
+  `recovery_codes_generated_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `user_two_factor_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `user_two_factor_devices`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `user_two_factor_devices` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` int(10) unsigned NOT NULL,
+  `token_hash` char(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `user_agent` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `last_used_at` timestamp NULL DEFAULT NULL,
+  `expires_at` timestamp NOT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `user_two_factor_devices_token_hash_unique` (`token_hash`),
+  KEY `user_two_factor_devices_user_id_index` (`user_id`),
+  CONSTRAINT `user_two_factor_devices_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `verification_statuses`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1333,6 +1418,42 @@ CREATE TABLE `verification_statuses` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `product_visibility`;
+CREATE TABLE `product_visibility` (
+  `product_id` int unsigned NOT NULL,
+  `public` tinyint(1) NOT NULL DEFAULT '0',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`product_id`),
+  CONSTRAINT `product_visibility_product_id_foreign` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+DROP TABLE IF EXISTS `product_visibility_user_types`;
+CREATE TABLE `product_visibility_user_types` (
+  `product_id` int unsigned NOT NULL,
+  `user_types_id` int unsigned NOT NULL,
+  PRIMARY KEY (`product_id`,`user_types_id`),
+  KEY `product_visibility_user_types_user_types_id_index` (`user_types_id`),
+  CONSTRAINT `product_visibility_user_types_product_id_foreign` FOREIGN KEY (`product_id`) REFERENCES `product_visibility` (`product_id`) ON DELETE CASCADE,
+  CONSTRAINT `product_visibility_user_types_user_types_id_foreign` FOREIGN KEY (`user_types_id`) REFERENCES `user_types` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+DROP TABLE IF EXISTS `variation_visibility`;
+CREATE TABLE `variation_visibility` (
+  `products_variations_id` int unsigned NOT NULL,
+  `public` tinyint(1) NOT NULL DEFAULT '0',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`products_variations_id`),
+  CONSTRAINT `variation_visibility_products_variations_id_foreign` FOREIGN KEY (`products_variations_id`) REFERENCES `products_variations` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+DROP TABLE IF EXISTS `variation_visibility_user_types`;
+CREATE TABLE `variation_visibility_user_types` (
+  `products_variations_id` int unsigned NOT NULL,
+  `user_types_id` int unsigned NOT NULL,
+  PRIMARY KEY (`products_variations_id`,`user_types_id`),
+  KEY `variation_visibility_user_types_user_types_id_index` (`user_types_id`),
+  CONSTRAINT `vvut_user_type_fk` FOREIGN KEY (`user_types_id`) REFERENCES `user_types` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `vvut_variation_fk` FOREIGN KEY (`products_variations_id`) REFERENCES `variation_visibility` (`products_variations_id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

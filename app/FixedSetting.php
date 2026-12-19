@@ -20,7 +20,7 @@ class FixedSetting extends Model  implements TranslatableContract
 
     protected $hidden = ['translations'];
 
-    public $translatedAttributes = ["create_account_button", "login_button", "footer_copyright", "categories_label", "homepage_label", "back_button_label", "amount", "quantity", "total", "related_products", "user_id_label", "user_id_placeholder", "phone_number_label", "phone_number_placeholder", "buy_now_button", "logout_button"];
+    public $translatedAttributes = ["create_account_button", "login_button", "footer_copyright", "categories_label", "homepage_label", "back_button_label", "amount", "quantity", "total", "related_products", "user_id_label", "user_id_placeholder", "phone_number_label", "phone_number_placeholder", "whatsapp_number_label", "whatsapp_number_placeholder", "buy_now_button", "logout_button"];
 
     protected static function booted()
     {

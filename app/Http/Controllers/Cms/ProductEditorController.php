@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Cms;
 use App\Http\Controllers\Controller;
 use App\Product;
 use App\ProductsVariation;
+use App\Services\Catalog\CatalogVisibility;
 use App\Services\Cms\CatalogCsv;
 use App\Services\Cms\VariationPricing;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
@@ -29,7 +30,8 @@ class ProductEditorController extends Controller
 {
     public function __construct(
         private CmsPageController $cms,
-        private VariationPricing $pricing
+        private VariationPricing $pricing,
+        private CatalogVisibility $visibility
     ) {
     }
 
@@ -65,9 +67,18 @@ class ProductEditorController extends Controller
             'cells' => $this->pricing->cells($variation),
         ]);
 
+        $userTypes = $this->pricing->userTypes();
+        $variationIds = $variations->pluck('id')->map(fn ($v) => (int) $v)->all();
+
         return $view->with('editor', [
             'product' => $product,
             'rows' => $rows,
+            // Who may see this product and each of its variations (null = everyone).
+            'visibility' => [
+                'product' => $this->visibility->get(CatalogVisibility::PRODUCT, (int) $product->id),
+                'variations' => $this->visibility->many(CatalogVisibility::VARIATION, $variationIds),
+                'type_names' => collect($userTypes)->pluck('title', 'id')->all(),
+            ],
             'user_types' => $this->pricing->userTypes(),
             'default_profit' => $this->pricing->defaultProfit(),
             'locales' => CatalogCsv::locales(),
@@ -216,6 +227,51 @@ class ProductEditorController extends Controller
         return $this->backToVariations($product)
             ->with('success', "{$result['changed']} price(s) updated." . ($result['skipped'] ? ' ' . count($result['skipped']) . ' skipped.' : ''))
             ->with('price_matrix_skipped', $result['skipped']);
+    }
+
+    /**
+     * Who may see this product and each of its variations. One form, one transaction per
+     * subject, through CatalogVisibility. Only this product's own variation ids are accepted.
+     *
+     * PUT under /products: the Products `edit` right.
+     */
+    public function visibility(Request $request, $id)
+    {
+        $product = Product::withoutGlobalScope('cms_draft_flag')->findOrFail($id);
+        $ownIds = ProductsVariation::withoutGlobalScope('cms_draft_flag')
+            ->where('product_id', $product->id)
+            ->pluck('id')
+            ->map(fn ($v) => (int) $v)
+            ->all();
+
+        $request->validate([
+            'audience' => ['required', 'array'],
+            'audience.product' => ['nullable', 'array'],
+            'audience.variation' => ['nullable', 'array'],
+        ]);
+
+        $subjects = [];
+        if (is_array($request->input('audience.product'))) {
+            $subjects[] = [CatalogVisibility::PRODUCT, (int) $product->id, $request->input('audience.product')];
+        }
+        foreach ((array) $request->input('audience.variation', []) as $variationId => $form) {
+            if (!in_array((int) $variationId, $ownIds, true)) {
+                continue; // another product's variation: never writable from this page
+            }
+            $subjects[] = [CatalogVisibility::VARIATION, (int) $variationId, (array) $form];
+        }
+
+        DB::transaction(function () use ($subjects) {
+            foreach ($subjects as [$kind, $subjectId, $form]) {
+                $only = ($form['mode'] ?? 'everyone') === 'only';
+                $this->visibility->set($kind, $subjectId, $only ? [
+                    'public' => !empty($form['public']),
+                    'types' => (array) ($form['types'] ?? []),
+                ] : null);
+            }
+        });
+
+        return $this->backToVariations($product)->with('success', 'Visibility saved.');
     }
 
     /**

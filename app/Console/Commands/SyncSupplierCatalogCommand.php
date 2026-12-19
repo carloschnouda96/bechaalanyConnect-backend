@@ -60,10 +60,17 @@ abstract class SyncSupplierCatalogCommand extends Command
         $categoriesOnly = (bool) $this->option('categories');
         $this->info($categoriesOnly ? "Discovering {$key} categories…" : "Syncing {$key} catalog & prices…");
 
+        // A PHP fatal (memory, time) skips `finally`, which used to leave the lock held for
+        // the full hour and every later run answering "already running". The shutdown hook
+        // runs after a fatal too; releasing twice is harmless and only our own token counts.
+        register_shutdown_function(fn () => $lock->release());
+
         try {
             $summary = $sync->sync($connector, $categoriesOnly);
         } catch (\Throwable $e) {
             $this->error('Sync failed: ' . $e->getMessage());
+            $this->rememberRun($key, false, [], [], 0, $e->getMessage());
+
             return self::FAILURE;
         } finally {
             $lock->release();
@@ -71,6 +78,50 @@ abstract class SyncSupplierCatalogCommand extends Command
 
         $this->table(array_keys($summary), [array_values($summary)]);
 
+        $issues = $sync->issues();
+        $dropped = $sync->issuesDropped();
+        $this->rememberRun($key, true, $summary, $issues, $dropped);
+
+        // The table only counts errors. Say which rows and why, because the admin cannot
+        // open the log, and a bare "errors 12" is what made this hard to diagnose.
+        if ($issues) {
+            $this->newLine();
+            $this->warn(count($issues) + $dropped . ' row(s) were not imported:');
+
+            foreach (array_slice($issues, 0, 20) as $issue) {
+                $this->line("- [{$issue['code']}] {$issue['category']} · {$issue['external_id']}: {$issue['message']}");
+            }
+
+            $hints = array_unique(array_column($issues, 'hint'));
+            foreach ($hints as $hint) {
+                $this->line("  → {$hint}");
+            }
+
+            $more = count($issues) + $dropped - 20;
+            if ($more > 0) {
+                $this->line("  … and {$more} more.");
+            }
+        }
+
         return self::SUCCESS;
+    }
+
+    /**
+     * Keep the last result for the Supplier health page. The flash after "Sync now" is
+     * gone on the next click, and the hourly cron has no flash at all.
+     *
+     * @param array<string,int> $summary
+     * @param array<int,array<string,string>> $issues
+     */
+    private function rememberRun(string $key, bool $ok, array $summary, array $issues, int $dropped, ?string $failure = null): void
+    {
+        Cache::put('supplier-sync:last:' . $key, [
+            'at' => now()->toDateTimeString(),
+            'ok' => $ok,
+            'failure' => $failure ? mb_substr($failure, 0, 300) : null,
+            'summary' => $summary,
+            'issues' => array_slice($issues, 0, 20),
+            'issue_count' => count($issues) + $dropped,
+        ], now()->addDays(7));
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Services\Suppliers\Connectors;
 
 use App\Order;
+use App\Support\PhoneNumber;
 use App\ProductsVariation;
 use App\Services\Suppliers\Contracts\SupplierConnector;
 use App\Services\Suppliers\SupplierApiException;
@@ -109,13 +110,28 @@ class YassenConnector implements SupplierConnector
         return $base . '/' . ltrim($path, '/');
     }
 
+    /**
+     * What this platform calls `playerId`. A phone-based product (an Alfa or MTC recharge) has
+     * no player id: the customer typed a number, which used to be dropped, so the supplier got
+     * nothing. It is sent in the supplier's configured shape (`{KEY}_PHONE_FORMAT`).
+     */
+    private function recipientFor(Order $order): ?string
+    {
+        if (filled($order->recipient_user) || blank($order->recipient_phone_number)) {
+            return $order->recipient_user;
+        }
+
+        return PhoneNumber::toLebaneseNational($order->recipient_phone_number, (string) $this->config('phone_format', 'national8'))
+            ?? $order->recipient_phone_number;
+    }
+
     public function placeOrder(Order $order, ProductsVariation $variation): SupplierOrderResult
     {
         $multiplier = (float) $this->config('qty_multiplier', 1);
         $params = [
             'qty' => (int) round($order->quantity * $multiplier),
             'order_uuid' => $order->external_order_uuid,
-            'playerId' => $order->recipient_user,
+            'playerId' => $this->recipientFor($order),
         ];
 
         // Variation id first, product id as the fallback — matching every other

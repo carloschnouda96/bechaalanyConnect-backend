@@ -2,6 +2,11 @@
 
 return [
     'subjects' => [
+        'two_factor_enabled' => 'Two-factor authentication was turned on',
+        'two_factor_disabled' => 'Two-factor authentication was turned off',
+        'two_factor_recovery_used' => 'A recovery code was used to sign in',
+        'two_factor_reset_by_staff' => 'Two-factor authentication was reset by our team',
+        'two_factor_failures' => 'Many wrong two-factor codes on your account',
         'account_exists' => 'Sign-up Attempt On Your Account',
         'api_key_created' => 'New API Key On Your Account',
         'verify_email' => 'Email Confirmation',
@@ -130,5 +135,14 @@ return [
             'subject' => 'Subject:',
             'message' => 'Message:',
         ],
+    ],
+    'two_factor' => [
+        'greeting' => 'Dear :name,',
+        'closing' => 'If this was not you, change your password now.',
+        'enabled' => 'Two-factor authentication is now on for your account.',
+        'disabled' => 'Two-factor authentication is now off for your account.',
+        'recovery_used' => 'A recovery code was used to sign in to your account. Recovery codes left: :left. Generate new ones in Account settings if you are running low.',
+        'reset_by_staff' => 'Our team turned off two-factor authentication on your account, after you asked us to. Sign in and turn it on again in Account settings.',
+        'failures' => 'Someone has entered many wrong two-factor codes on your account from different places.',
     ],
 ];

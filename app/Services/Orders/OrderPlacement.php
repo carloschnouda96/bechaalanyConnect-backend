@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Order;
 use App\Product;
 use App\ProductsVariation;
+use App\Services\Catalog\CatalogAudience;
 use App\Services\Credits\CreditLedger;
 use App\Services\Suppliers\SupplierOrderFulfillment;
 use Illuminate\Support\Facades\DB;
@@ -56,32 +57,24 @@ class OrderPlacement
         // and its parent product (Product::scopeSellable()) — a variation whose
         // own row is on but whose product is off (or out of stock, or withdrawn)
         // is caught in this one query instead of a separate follow-up check.
+        // A variation an admin has hidden from this customer's user type is refused exactly
+        // like one that is out of stock, so the answer reveals nothing about what exists.
+        $audience = CatalogAudience::forUser($user);
         $variation = ProductsVariation::sellable()
-            ->with(['priceVariations', 'product'])
+            ->visibleTo($audience)
+            ->with(['product'] + ProductsVariation::ownTierPrices($audience))
             ->find($input['product_variation_id']);
 
         if (!$variation) {
             throw new OrderPlacementException('product_unavailable', __('api.orders.unavailable'), 422);
         }
 
-        // Recipient requirements mirror the storefront purchase form and what the
-        // supplier connectors actually need:
-        //   type 1 Direct Recharge   → account/player id  (recipient_user)
-        //   type 3 phone-based       → MSISDN             (recipient_phone_number)
-        //   type 4 Coin Recharge     → player id          (recipient_user)
-        //   type 5 Social Media      → post/profile link  (recipient_user)
-        // Enforced server-side too, because a missing recipient means the supplier
-        // call fails after the user has already been debited.
+        // What the checkout asks for is decided by RecipientInputs: the inputs a supplier
+        // declares for this variation (a WhatsApp number for Swift), else the product type.
+        // Enforced here too, because a missing recipient means the supplier call fails after
+        // the user has already been debited.
         $productType = (int) ($variation->product->product_type_id ?? 0);
-
-        if ($productType === Product::TYPE_PHONE && blank($input['recipient_phone_number'] ?? null)) {
-            throw new OrderPlacementException('recipient_phone_required', __('api.orders.phone_required'), 422);
-        }
-
-        if (in_array($productType, [Product::TYPE_USER_ID, Product::TYPE_COIN, Product::TYPE_SOCIAL], true)
-            && blank($input['recipient_user'] ?? null)) {
-            throw new OrderPlacementException('recipient_user_required', __('api.orders.user_id_required'), 422);
-        }
+        $recipient = RecipientInputs::resolve($variation, $input);
 
         // Supplier floors (e.g. Jawaker sells from 10,000 coins) — rejected here,
         // before any debit, instead of failing upstream after the user has paid.
@@ -124,7 +117,9 @@ class OrderPlacement
         $shortfall = null;
         $existing = null;
 
-        $order = DB::transaction(function () use ($user, $input, $quantity, $totalPrice, $source, $clientOrderId, $autoApprove, &$shortfall, &$existing) {
+        $cost = self::costFor($variation, $quantity);
+
+        $order = DB::transaction(function () use ($user, $input, $quantity, $totalPrice, $cost, $source, $clientOrderId, $autoApprove, $recipient, &$shortfall, &$existing) {
             $lockedUser = User::where('id', $user->id)->lockForUpdate()->first();
 
             // Re-checked under the user lock: two concurrent retries of the same
@@ -153,8 +148,13 @@ class OrderPlacement
             $order->quantity = $quantity;
             $order->users_id = $lockedUser->id;
             $order->total_price = $totalPrice;
-            $order->recipient_user = $input['recipient_user'] ?? null;
-            $order->recipient_phone_number = $input['recipient_phone_number'] ?? null;
+            // What this order costs us, frozen now: supplier costs move on every sync, and the sales
+            // report must state the cost of the order as it was placed (null = no cost known).
+            $order->cost_total = $cost;
+            $order->cost_source = $cost === null ? null : 'placement';
+            $order->recipient_user = $recipient['recipient_user'];
+            $order->recipient_phone_number = $recipient['recipient_phone_number'];
+            $order->recipient_inputs = $recipient['snapshot'] ?: null;
             $order->client_order_id = $clientOrderId;
             $order->source = $source;
 
@@ -234,6 +234,18 @@ class OrderPlacement
         return $variation->isProrated()
             ? ProductsVariation::coinTotal($unitPrice, $quantity, $variation->pricingUnit())
             : round($unitPrice * $quantity, 3);
+    }
+
+    /**
+     * The whole order's cost in USD (unrounded, 6 dp), or null when the variation has no recorded
+     * cost (a hand-priced row). `cost_price` is per unit and `orders.quantity` is the real unit
+     * count for every product type (coins, followers, 1), so the product is right for all of them.
+     */
+    public static function costFor(ProductsVariation $variation, int $quantity): ?float
+    {
+        $unit = $variation->cost_price ?? $variation->external_price;
+
+        return $unit === null ? null : round((float) $unit * max(1, $quantity), 6);
     }
 
     public static function unitPriceFor(ProductsVariation $variation, User $user): float
