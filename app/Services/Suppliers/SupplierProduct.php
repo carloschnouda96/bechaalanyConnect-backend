@@ -49,6 +49,13 @@ class SupplierProduct
          * payload. null = "this run has none", which keeps what is stored.
          */
         public ?array $supplierOffer = null,
+        /**
+         * What checkout must ask the customer for, as InputSpec arrays (key, kind,
+         * required, label, options). null = this connector declares nothing, so the
+         * product type decides; [] = explicitly no input. Stored in
+         * products_variations.input_fields on every sync.
+         */
+        public ?array $inputs = null,
     ) {
     }
 }

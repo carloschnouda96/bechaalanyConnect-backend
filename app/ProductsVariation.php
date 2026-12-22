@@ -79,6 +79,7 @@ class ProductsVariation extends Model  implements TranslatableContract
         // Sync-owned customer-facing service details (1xpanel), shipped to the
         // storefront as-is — no cost data in it, unlike its external_* siblings.
         'external_details' => 'array',
+        'input_fields' => 'array',
         'supplier_offer' => 'array',
         'manual_price' => 'boolean',
         'manual_product' => 'boolean',
@@ -123,6 +124,52 @@ class ProductsVariation extends Model  implements TranslatableContract
                     ->orWhere('supplier_status', Product::SUPPLIER_AVAILABLE);
             })
             ->whereHas('product', fn ($q) => $q->sellable());
+    }
+
+    /**
+     * Only the variation's OWN rule (no parent check). Used where the parent product is
+     * already known to be visible, e.g. inside Product::scopeListableFor().
+     */
+    public function scopeVisibleToVariation($query, \App\Services\Catalog\CatalogAudience $audience)
+    {
+        return $query->whereNotExists(function ($q) use ($audience) {
+            $q->selectRaw('1')
+                ->from('variation_visibility as vv')
+                ->whereColumn('vv.products_variations_id', $this->getTable() . '.id');
+
+            if ($audience->isGuest()) {
+                $q->where('vv.public', 0);
+            } else {
+                $q->whereNotExists(function ($allowed) use ($audience) {
+                    $allowed->selectRaw('1')
+                        ->from('variation_visibility_user_types as vvut')
+                        ->whereColumn('vvut.products_variations_id', 'vv.products_variations_id')
+                        ->where('vvut.user_types_id', $audience->userTypeId);
+                });
+            }
+        });
+    }
+
+    /**
+     * Variations this audience may see: the variation's own rule AND its product's. A
+     * variation is only as visible as the product it sits in.
+     */
+    public function scopeVisibleTo($query, \App\Services\Catalog\CatalogAudience $audience)
+    {
+        return $query->visibleToVariation($audience)
+            ->whereHas('product', fn ($q) => $q->visibleTo($audience));
+    }
+
+    /**
+     * Eager-load constraint for `priceVariations`: only the viewer's own tier row. The public
+     * product routes used to ship every tier's price to every visitor (the storefront picks
+     * its row client-side); with this a guest gets none and a customer gets their own.
+     */
+    public static function ownTierPrices(\App\Services\Catalog\CatalogAudience $audience): array
+    {
+        return ['priceVariations' => fn ($q) => $audience->isGuest()
+            ? $q->whereRaw('1 = 0')
+            : $q->where('user_types_id', $audience->userTypeId)];
     }
 
     /**
@@ -290,7 +337,7 @@ class ProductsVariation extends Model  implements TranslatableContract
         }
 
         $value = (float) $qty[$key];
-        foreach (['yassen', 'allosharejle'] as $source) {
+        foreach (\App\Services\Suppliers\SupplierRegistry::qtyMultiplierSources() as $source) {
             $multiplier = (float) config("services.{$source}.qty_multiplier", 1);
             // Only touch the parent product when the multiplier can change the answer.
             if ($multiplier > 0 && $multiplier != 1 && $this->supplierSource() === $source) {
@@ -311,7 +358,23 @@ class ProductsVariation extends Model  implements TranslatableContract
         return $this->maxOrderQuantity();
     }
 
-    public $appends = ['full_path', 'min_order_quantity', 'max_order_quantity'];
+    /**
+     * Does this variation take a typed amount (the counter), as opposed to being one fixed
+     * quota? A prorated row whose limit is 1 (a Yassen `package` sitting under a coin
+     * product) is a fixed quota; every other prorated row is a counter. Display only: the
+     * charge is always OrderPlacement::totalFor(), which already prices both correctly.
+     */
+    public function isCustomAmount(): bool
+    {
+        return $this->isProrated() && $this->maxOrderQuantity() > 1;
+    }
+
+    public function getIsCustomAmountAttribute(): bool
+    {
+        return $this->isCustomAmount();
+    }
+
+    public $appends = ['full_path', 'min_order_quantity', 'max_order_quantity', 'is_custom_amount'];
 
     /**
      * Kept: the storefront reads the serialised `price_variations` key to render

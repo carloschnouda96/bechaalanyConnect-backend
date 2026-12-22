@@ -29,6 +29,7 @@ return new class extends Migration
         'Sales' => ['fa-shopping-cart', [
             'orders',
             'credits-transfer',
+            'orders-report',
             'credits-types',
             'statuses',
         ]],
@@ -79,6 +80,7 @@ return new class extends Migration
             'admin-roles',
             'admins',
             'logs',
+            'admin-security',
         ]],
     ];
 

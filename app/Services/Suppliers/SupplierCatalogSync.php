@@ -169,12 +169,62 @@ class SupplierCatalogSync
     private array $groupProducts = [];
 
     /**
+     * What the last sync() refused or could not import, one entry per row, so the admin
+     * is told WHY and not only how many. Capped, because a bad mapping refuses every row.
+     *
+     * @var array<int,array{code:string,category:string,external_id:string,message:string,hint:string}>
+     */
+    private array $issues = [];
+
+    private int $issuesDropped = 0;
+
+    private const MAX_ISSUES = 50;
+
+    /** @return array<int,array{code:string,category:string,external_id:string,message:string,hint:string}> */
+    public function issues(): array
+    {
+        return $this->issues;
+    }
+
+    /** Issues beyond the cap that were counted but not kept. */
+    public function issuesDropped(): int
+    {
+        return $this->issuesDropped;
+    }
+
+    private function recordIssue(\Throwable $e, string $category, string $externalId): void
+    {
+        $code = match (true) {
+            $e instanceof SupplierRowRefused => $e->reason(),
+            $e instanceof \Illuminate\Database\QueryException && ($e->errorInfo[1] ?? 0) === 1406 => 'db_too_long',
+            $e instanceof \Illuminate\Database\QueryException && in_array((int) ($e->errorInfo[1] ?? 0), [1366, 1267], true) => 'db_charset',
+            default => 'other',
+        };
+
+        if (count($this->issues) >= self::MAX_ISSUES) {
+            $this->issuesDropped++;
+
+            return;
+        }
+
+        $this->issues[] = [
+            'code' => $code,
+            'category' => $category,
+            'external_id' => $externalId,
+            'message' => mb_substr($e->getMessage(), 0, 300),
+            'hint' => SupplierRowRefused::hint($code),
+        ];
+    }
+
+    /**
      * @return array{categories:int,created:int,updated:int,price_changed:int,deactivated:int,skipped:int,errors:int}
      */
     public function sync(SupplierConnector $connector, bool $categoriesOnly = false): array
     {
         $source = $connector->key();
         $this->groupProducts = [];
+        $this->issues = [];
+        $this->issuesDropped = 0;
         $summary = [
             'categories' => 0, 'created' => 0, 'updated' => 0,
             'price_changed' => 0, 'deactivated' => 0, 'skipped' => 0, 'errors' => 0,
@@ -196,7 +246,14 @@ class SupplierCatalogSync
             ->get()
             ->keyBy('external_id');
 
-        foreach ($products as $dto) {
+        // A grouped product's type is seeded from the first row it receives. Coin rows go first,
+        // so a category mixing fixed packages with a counter becomes a coin product (which
+        // accepts both) instead of a type-1 product that must refuse the counter.
+        $ordered = collect($products)
+            ->sortBy(fn (SupplierProduct $dto) => $dto->productTypeId === Product::TYPE_COIN ? 0 : 1)
+            ->values();
+
+        foreach ($ordered as $dto) {
             $supplierCategory = $enabled->get($dto->categoryExternalId);
 
             if (!$supplierCategory) {
@@ -212,9 +269,12 @@ class SupplierCatalogSync
                 }
             } catch (\Throwable $e) {
                 $summary['errors']++;
+                $this->recordIssue($e, (string) $supplierCategory->name, (string) $dto->externalId);
                 Log::error('Supplier product sync failed', [
                     'source' => $source,
                     'external_id' => $dto->externalId,
+                    'supplier_category_id' => $supplierCategory->id,
+                    'code' => $e instanceof SupplierRowRefused ? $e->reason() : null,
                     'error' => $e->getMessage(),
                 ]);
             }
@@ -256,26 +316,53 @@ class SupplierCatalogSync
                 ->first();
 
             $attributes = [
-                'name' => $dto->categoryName ?: 'Category',
+                'name' => $this->clampColumn($dto->categoryName ?: 'Category'),
                 'image' => $dto->categoryImage,
             ];
 
-            if ($existing) {
-                // Never clobber the admin's import_enabled / mapping; only refresh metadata.
-                $existing->fill($attributes)->save();
-            } else {
-                SupplierCategory::create(array_merge($attributes, [
+            // One bad category (a name the column cannot store) must not stop the other
+            // 500 from being discovered and the enabled ones from importing.
+            try {
+                if ($existing) {
+                    // Never clobber the admin's import_enabled / mapping; only refresh metadata.
+                    $existing->fill($attributes)->save();
+                } else {
+                    SupplierCategory::create(array_merge($attributes, [
+                        'source' => $source,
+                        'external_id' => $this->clampColumn($externalId),
+                        'import_enabled' => false,
+                        // Seeded once; the admin's tick on the CMS page wins afterwards.
+                        'group_as_single_product' => (bool) config("services.{$source}.group_categories_by_default", false),
+                        'cms_draft_flag' => 0,
+                    ]));
+                }
+            } catch (\Throwable $e) {
+                $this->recordIssue($e, (string) ($dto->categoryName ?: $externalId), 'category:' . $externalId);
+                Log::error('Supplier category sync failed', [
                     'source' => $source,
-                    'external_id' => $externalId,
-                    'import_enabled' => false,
-                    // Seeded once; the admin's tick on the CMS page wins afterwards.
-                    'group_as_single_product' => (bool) config("services.{$source}.group_categories_by_default", false),
-                    'cms_draft_flag' => 0,
-                ]));
+                    'category' => $externalId,
+                    'error' => $e->getMessage(),
+                ]);
             }
         }
 
         return count($seen);
+    }
+
+    /**
+     * May a supplier row of type `$rowType` sit under a product of type `$productType`?
+     *
+     * Equal types, plus ONE direction: a plain player-id row (type 1, a fixed package such
+     * as a Yassen `package`) under a Coin Recharge product (type 4). Both collect the same
+     * recipient, and ProductsVariation::isCustomAmount() tells the storefront which rows are
+     * fixed quotas and which are the counter. Never the reverse: a type-4 amount row under a
+     * type-1 product is charged `price x quantity` instead of per unit, an overcharge of
+     * `unit_amount` times. Types 3 and 5 stay strict.
+     */
+    public static function productAcceptsRow(int $productType, int $rowType): bool
+    {
+        return $productType === $rowType
+            || ($productType === Product::TYPE_COIN && $rowType === Product::TYPE_USER_ID);
     }
 
     /** Synthetic product id for a grouped category. Never collides with a real supplier id. */
@@ -374,6 +461,21 @@ class SupplierCatalogSync
 
         $product = $this->ensureGroupProduct($supplierCategory, $dto, $subcategory, $source);
 
+        // The product type is seeded from the first row. A category that mixes kinds (for
+        // example Perfect Panel "Package" and "Default" services) would otherwise attach
+        // the minority rows anyway and price them with the wrong unit. Only a NEW row is
+        // refused: one already attached keeps syncing (cost, stock, a held price) even if
+        // an admin has since retyped the product, which is theirs to do.
+        if (!$existing && !self::productAcceptsRow((int) $product->product_type_id, (int) $dto->productTypeId)) {
+            throw new SupplierRowRefused(SupplierRowRefused::GROUP_TYPE_MISMATCH, sprintf(
+                'Category "%s" mixes service kinds: row %s needs product type %d, but the grouped product is type %d.',
+                $supplierCategory->name,
+                $dto->externalId,
+                (int) $dto->productTypeId,
+                (int) $product->product_type_id
+            ));
+        }
+
         $variation = $this->upsertVariation($product, $dto, $source, $existing);
 
         return [
@@ -396,7 +498,7 @@ class SupplierCatalogSync
         $product = $supplierCategory->product;
 
         if (!$product) {
-            throw new \RuntimeException(sprintf(
+            throw new SupplierRowRefused(SupplierRowRefused::MAPPED_MISSING, sprintf(
                 'Supplier category "%s" is mapped to product #%d, which no longer exists.',
                 $supplierCategory->name,
                 $supplierCategory->product_id
@@ -406,7 +508,7 @@ class SupplierCatalogSync
         if (filled($product->external_source)) {
             // Its own supplier's sweeps (markWithdrawnProducts / grouped rollup)
             // would mark our rows withdrawn whenever that product goes.
-            throw new \RuntimeException(sprintf(
+            throw new SupplierRowRefused(SupplierRowRefused::MAPPED_FOREIGN, sprintf(
                 'Supplier category "%s" is mapped to product #%d, which is imported from "%s"; map it to a product you created instead.',
                 $supplierCategory->name,
                 $product->id,
@@ -414,10 +516,10 @@ class SupplierCatalogSync
             ));
         }
 
-        if ((int) $product->product_type_id !== (int) $dto->productTypeId) {
+        if (!self::productAcceptsRow((int) $product->product_type_id, (int) $dto->productTypeId)) {
             // The product type decides which recipient field the storefront asks
             // for; a mismatch would place supplier orders with no link / player id.
-            throw new \RuntimeException(sprintf(
+            throw new SupplierRowRefused(SupplierRowRefused::MAPPED_TYPE_MISMATCH, sprintf(
                 'Supplier category "%s" is mapped to product #%d of type %d, but its rows need type %d.',
                 $supplierCategory->name,
                 $product->id,
@@ -452,15 +554,15 @@ class SupplierCatalogSync
         $product = Product::withoutGlobalScope('cms_draft_flag')->find($variation->product_id);
 
         if (!$product) {
-            throw new \RuntimeException(sprintf(
+            throw new SupplierRowRefused(SupplierRowRefused::LOCKED_MISSING, sprintf(
                 'Variation #%d is kept in product #%d, which no longer exists.',
                 $variation->id,
                 $variation->product_id
             ));
         }
 
-        if ((int) $product->product_type_id !== (int) $dto->productTypeId) {
-            throw new \RuntimeException(sprintf(
+        if (!self::productAcceptsRow((int) $product->product_type_id, (int) $dto->productTypeId)) {
+            throw new SupplierRowRefused(SupplierRowRefused::LOCKED_TYPE_MISMATCH, sprintf(
                 'Variation #%d is kept in product #%d of type %d, but its supplier row needs type %d.',
                 $variation->id,
                 $product->id,
@@ -510,7 +612,7 @@ class SupplierCatalogSync
         if ($product && $product->external_source !== $source) {
             // Two suppliers claiming one synthetic id would make the fulfilment
             // lookup resolve the wrong connector. Refuse rather than hijack.
-            throw new \RuntimeException(sprintf(
+            throw new SupplierRowRefused(SupplierRowRefused::GROUP_FOREIGN, sprintf(
                 'Grouped product %s already belongs to supplier "%s"; refusing to claim it for "%s".',
                 $externalId,
                 (string) $product->external_source,
@@ -582,7 +684,9 @@ class SupplierCatalogSync
             // A coin product is priced per coin by the supplier; `price` is decimal(12,2),
             // so it is stored per coinPricingUnit() coins (ProductsVariation::pricingUnit()).
             // Seeded once, like product_type_id — admin-owned afterwards.
-            if ((int) $product->product_type_id === Product::TYPE_COIN && !$variation->unit_amount) {
+            // Only for a row that really is per-coin: a fixed package grouped under a coin product is
+            // sold as one unit, and a unit seeded on it would show "price per 10".
+            if ((int) $product->product_type_id === Product::TYPE_COIN && (int) $dto->productTypeId === Product::TYPE_COIN && !$variation->unit_amount) {
                 $variation->unit_amount = self::coinPricingUnit($cost);
             }
         }
@@ -647,6 +751,16 @@ class SupplierCatalogSync
         // page couldn't be read), so the last good copy is kept.
         if ($dto->details !== null) {
             $variation->external_details = $dto->details;
+        }
+        // What checkout asks for. Same rule: null = the connector declares nothing, so the
+        // product type decides and a stored list is left alone. A malformed declaration
+        // refuses this row (counted and explained), it never reaches an order.
+        if ($dto->inputs !== null) {
+            try {
+                $variation->input_fields = \App\Services\Orders\InputSpec::normaliseList($dto->inputs);
+            } catch (\InvalidArgumentException $e) {
+                throw new \RuntimeException('Invalid checkout inputs from the supplier: ' . $e->getMessage(), 0, $e);
+            }
         }
         // Same rule, staff-only (hidden from the public payload: it carries cost).
         if ($dto->supplierOffer !== null) {
@@ -1057,8 +1171,20 @@ class SupplierCatalogSync
         return ['value' => $qtyValues];
     }
 
+    /** The name/title/slug columns are varchar(191); strict mode refuses a longer value. */
+    private function clampColumn(string $value, int $max = 191): string
+    {
+        return mb_strlen($value) > $max ? rtrim(mb_substr($value, 0, $max)) : $value;
+    }
+
     private function setTranslations($model, array $values): void
     {
+        foreach ($values as $attr => $value) {
+            if (in_array($attr, ['name', 'title'], true) && is_string($value)) {
+                $values[$attr] = $this->clampColumn($value);
+            }
+        }
+
         foreach ($this->locales() as $locale) {
             foreach ($values as $attr => $value) {
                 $model->translateOrNew($locale)->{$attr} = $value;
@@ -1078,7 +1204,8 @@ class SupplierCatalogSync
 
     private function uniqueSlug(string $name, string $suffix, string $source): string
     {
-        $base = Str::slug($name);
+        // The slug column is varchar(191) and the keyed suffix below adds 13 characters.
+        $base = rtrim(mb_substr(Str::slug($name), 0, 178), '-');
         if ($base === '') {
             $base = $source;
         }

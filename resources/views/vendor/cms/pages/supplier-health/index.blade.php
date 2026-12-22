@@ -57,6 +57,10 @@
                                         <span class="{{ $s['balance'] + ($s['credit_line'] ?? 0) <= 0 ? 'text-danger font-weight-bold' : '' }}">
                                             {{ number_format($s['balance'], 2) }}
                                         </span>
+                                        @php $effective = $s['balance'] + ($s['credit_line'] ?? 0); @endphp
+                                        @if (!empty($s['low_balance_threshold']) && $effective > 0 && $effective < $s['low_balance_threshold'])
+                                            <div class="small text-warning font-weight-bold">below {{ number_format($s['low_balance_threshold'], 0) }}: top up soon</div>
+                                        @endif
                                         @if (!is_null($s['credit_line']) && $s['credit_line'] > 0)
                                             <div class="small text-muted">+ {{ number_format($s['credit_line'], 2) }} credit line</div>
                                         @endif
@@ -77,6 +81,44 @@
                     </tbody>
                 </table>
             </div>
+            @foreach ($suppliers as $s)
+                @php $last = $s['last_sync'] ?? null; @endphp
+                @if ($last)
+                    <div class="mt-3">
+                        <strong>{{ $s['key'] }}</strong> last catalog sync: {{ $last['at'] }}
+                        @if (!$last['ok'])
+                            <span class="badge badge-danger">failed</span>
+                            <div class="small text-danger">{{ $last['failure'] }}</div>
+                        @elseif (($last['issue_count'] ?? 0) > 0)
+                            <span class="badge badge-warning">{{ $last['issue_count'] }} row(s) not imported</span>
+                        @else
+                            <span class="badge badge-success">no problems</span>
+                        @endif
+                        @if (!empty($last['summary']))
+                            <span class="small text-muted">
+                                created {{ $last['summary']['created'] ?? 0 }},
+                                updated {{ $last['summary']['updated'] ?? 0 }},
+                                errors {{ $last['summary']['errors'] ?? 0 }}
+                            </span>
+                        @endif
+                        @if (!empty($last['issues']))
+                            <details class="mt-1">
+                                <summary class="small">Why were rows not imported?</summary>
+                                <ul class="small mb-1">
+                                    @foreach ($last['issues'] as $issue)
+                                        <li>
+                                            <code>{{ $issue['code'] }}</code> {{ $issue['category'] }} · {{ $issue['external_id'] }}: {{ $issue['message'] }}
+                                        </li>
+                                    @endforeach
+                                </ul>
+                                @foreach (array_unique(array_column($last['issues'], 'hint')) as $hint)
+                                    <div class="small text-muted">→ {{ $hint }}</div>
+                                @endforeach
+                            </details>
+                        @endif
+                    </div>
+                @endif
+            @endforeach
             <small class="text-muted">
                 Balances are cached for 5 minutes. <strong>Sync now</strong> imports the categories ticked on
                 Supplier imports and refreshes costs and stock right away, instead of at the next hourly run.
@@ -135,7 +177,7 @@
         <p class="text-muted">
             The request to the supplier gave no definite answer, or never finished. It is not sent
             again and not refunded automatically. Check the supplier's panel: if there is no order,
-            reject it on the order page to refund the customer.
+            reject it on the order page to refund the customer. If it was delivered, mark it delivered here.
         </p>
         @if ($parked->isEmpty())
             <p class="text-success mb-0">None.</p>
@@ -143,7 +185,7 @@
             <div class="table-responsive">
                 <table class="table table-hover">
                     <thead>
-                        <tr><th>Order</th><th>Customer</th><th>Supplier</th><th class="text-right">Total</th><th>Placed</th></tr>
+                        <tr><th>Order</th><th>Customer</th><th>Supplier</th><th class="text-right">Total</th><th>Placed</th><th>If the supplier did deliver</th></tr>
                     </thead>
                     <tbody>
                         @foreach ($parked as $order)
@@ -153,6 +195,22 @@
                                 <td>{{ $order->external_source }}</td>
                                 <td class="text-right">{{ number_format((float) $order->total_price, 2) }}</td>
                                 <td>{{ optional($order->created_at)->format('Y-m-d H:i') }}</td>
+                                <td style="min-width:260px;">
+                                    <form method="post" action="{{ url($prefix . '/supplier-health/orders/' . $order->id . '/mark-delivered') }}"
+                                          onsubmit="return confirm('Mark order #{{ $order->id }} as delivered? It can no longer be rejected and refunded afterwards.')">
+                                        @csrf
+                                        <input type="hidden" name="_method" value="PUT">
+                                        <input type="text" name="reason" class="form-control form-control-sm mb-1" maxlength="500" required
+                                               placeholder="Reason (kept in the log)">
+                                        <textarea name="code" class="form-control form-control-sm mb-1" rows="2" maxlength="5000"
+                                                  placeholder="Code, if any (one per line)"></textarea>
+                                        <input type="hidden" name="notify_customer" value="0">
+                                        <label class="d-block mb-1" style="font-size:.85rem;">
+                                            <input type="checkbox" name="notify_customer" value="1" checked> Notify customer
+                                        </label>
+                                        <button class="btn btn-sm btn-primary">Mark delivered</button>
+                                    </form>
+                                </td>
                             </tr>
                         @endforeach
                     </tbody>

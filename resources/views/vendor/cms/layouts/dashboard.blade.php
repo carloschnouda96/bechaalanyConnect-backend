@@ -3,6 +3,7 @@
     #burger, #content-overlay, .user-info, .toast, .menu-dropdown-wrapper, #dashboard-content.
 
     Differences from the vendor:
+    - a "Two-factor security" link in the profile menu (task 14);
     - white-text logo (hellotree.logo_sidebar) linking to Home;
     - the section holding the current page starts open, with that page marked. A page is
       matched as `route` or `route/*`, because the vendor's `route*` also marks Products
@@ -85,6 +86,12 @@
                                     <a href="{{ route('admin-profile') }}">
                                         <i class="fa fa-user mr-2" aria-hidden="true"></i>
                                         My Profile
+                                    </a>
+                                </li>
+                                <li class="list-group-item">
+                                    <a href="{{ route('admin-2fa-profile') }}">
+                                        <i class="fa fa-shield mr-2" aria-hidden="true"></i>
+                                        Two-factor security
                                     </a>
                                 </li>
                                 <li class="list-group-item">

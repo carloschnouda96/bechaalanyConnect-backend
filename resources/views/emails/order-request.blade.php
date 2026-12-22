@@ -17,6 +17,9 @@
         <p><b>{{ __('emails.order_request.fields.product_name') }} </b> <br>
             {{ $order->product_variation->product->name }} | {{ $order->product_variation->name }}</p>
         <p><b>{{ __('emails.order_request.fields.quantity') }} </b>{{ $order->quantity }}</p>
+        @foreach (\App\Services\Orders\RecipientInputs::displayLines($order, $requestedLocale) as $line)
+            <p><b>{{ $line['label'] }}: </b>{{ $line['value'] }}</p>
+        @endforeach
         @if ($requestedLocale == 'ar')
             <p><b>{{ __('emails.order_request.fields.price') }} </b>$ {{ $order->total_price }} </p>
         @else

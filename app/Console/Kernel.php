@@ -17,6 +17,7 @@ class Kernel extends ConsoleKernel
         // *_SYNC_ENABLED=true with credentials set.
         // Requires the system cron entry: * * * * * php artisan schedule:run
         $schedule->command('cache:prune-expired')->hourly()->withoutOverlapping();
+        $schedule->command('orders:outcome-mail:retry')->everyFifteenMinutes()->withoutOverlapping();
 
         $schedule->command('yassen:sync')->hourly()->withoutOverlapping();
         $schedule->command('yassen:check-orders')->everyFiveMinutes()->withoutOverlapping();
@@ -32,6 +33,13 @@ class Kernel extends ConsoleKernel
         $schedule->command('usharez:sync')->hourly()->withoutOverlapping();
         $schedule->command('usharez:check-orders')->everyFiveMinutes()->withoutOverlapping();
 
+        // The linked usharez account (Mobile Zone): its own token, rows and orders.
+        // Remembered-browser tokens past their expiry.
+        $schedule->call(fn () => app(\App\Services\TwoFactor\RememberedDevices::class)->pruneExpired())->daily();
+
+        $schedule->command('usharez-mz:sync')->hourly()->withoutOverlapping();
+        $schedule->command('usharez-mz:check-orders')->everyFiveMinutes()->withoutOverlapping();
+
         // U-Manage caps at 1000 requests/hour per key, hence check-orders' lower
         // default --limit (see CheckUmanageOrders).
         $schedule->command('umanage:sync')->hourly()->withoutOverlapping();
@@ -46,6 +54,10 @@ class Kernel extends ConsoleKernel
         // Allo Sharejle runs the Yassen platform (AlloSharejleConnector).
         $schedule->command('allosharejle:sync')->hourly()->withoutOverlapping();
         $schedule->command('allosharejle:check-orders')->everyFiveMinutes()->withoutOverlapping();
+
+        // Top Up (topupapp.net): always asynchronous; check-orders also watches the wallet.
+        $schedule->command('topupapp:sync')->hourly()->withoutOverlapping();
+        $schedule->command('topupapp:check-orders')->everyFiveMinutes()->withoutOverlapping();
 
         // Storefront login tokens expire after 30 days (config/sanctum.php) but nothing
         // deleted them, so personal_access_tokens only ever grew. Production runs this from

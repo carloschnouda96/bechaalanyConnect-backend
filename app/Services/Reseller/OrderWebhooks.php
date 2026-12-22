@@ -12,13 +12,10 @@ use Illuminate\Support\Str;
 /**
  * Queues the order-status webhook for an API order that just reached a final
  * state. Callers decide WHEN an order is final; this decides WHETHER anyone is
- * told:
- *
- *   - Cms\OrdersController::notify()   admin approve / reject (but not an approve
- *                                      that hands a supplier order to fulfillment —
- *                                      that one completes when the supplier does)
- *   - SupplierOrderFulfillment         supplier reported completed, or failed and
- *                                      the order was refunded + rejected
+ * told. The only caller is App\Services\Orders\OrderOutcomeNotifier, which claims
+ * each outcome once and fires this with it: a manual order when an admin approves it, a
+ * supplier order when the supplier delivers (or fails and the order is refunded), or an
+ * admin rejects it.
  *
  * Only `source = 'api'` orders, only while the reseller still has API access and
  * a webhook set. Call it AFTER the status change has committed; the job is also

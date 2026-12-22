@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Category;
 use App\Product;
+use App\Services\Catalog\CatalogAudience;
 use App\ProductsVariation;
 use App\Subcategory;
 use Illuminate\Http\Request;
@@ -15,12 +16,14 @@ class ProductController extends Controller
      */
     public function index($locale, $category_slug, $subcategory_slug)
     {
+        $audience = CatalogAudience::fromRequest(request());
+
         $category = Category::where('slug', $category_slug)->firstOrFail();
         $subcategory = Subcategory::where('slug', $subcategory_slug)
             ->where('category_id', $category->id)
             ->firstOrFail();
 
-        $products = Product::listable()->whereHas('subcategory', function ($query) use ($subcategory_slug, $category_slug) {
+        $products = Product::listableFor($audience)->whereHas('subcategory', function ($query) use ($subcategory_slug, $category_slug) {
             $query->whereHas('category', function ($q2) use ($category_slug) {
                 $q2->where('slug', $category_slug);
             });
@@ -39,21 +42,34 @@ class ProductController extends Controller
 
     public function SingleProduct($locale, $category_slug, $subcategory_slug, $slug)
     {
+        $audience = CatalogAudience::fromRequest(request());
+
         $category = Category::where('slug', $category_slug)->firstOrFail();
         $subcategory = Subcategory::where('slug', $subcategory_slug)
             ->where('category_id', $category->id)
             ->firstOrFail();
 
+        // A product or variation an admin has hidden from this viewer is a 404 / absent,
+        // exactly like one that is out of stock. Only the viewer's own tier prices ship.
         $product_variations = ProductsVariation::sellable()
+            ->visibleTo($audience)
+            ->with(ProductsVariation::ownTierPrices($audience))
             ->whereHas('product', function ($query) use ($slug) {
                 $query->where('slug', $slug);
             })
             ->orderBy('ht_pos')
             ->get();
-        $product = Product::sellable()->where('slug', $slug)
-            ->with(['related_products' => fn ($query) => $query->listable()])
+        $product = Product::sellable()->visibleTo($audience)->where('slug', $slug)
+            ->with(['related_products' => fn ($query) => $query->listableFor($audience)])
             ->with('product_type')
             ->firstOrFail();
+
+        // Visible product, but every variation that is on sale is hidden from this viewer:
+        // answering with an empty "Coming soon" page would reveal that it exists.
+        if ($product_variations->isEmpty()
+            && ProductsVariation::sellable()->whereHas('product', fn ($q) => $q->where('slug', $slug))->exists()) {
+            abort(404);
+        }
 
         return response()->json([
             'product_variations' => $product_variations,

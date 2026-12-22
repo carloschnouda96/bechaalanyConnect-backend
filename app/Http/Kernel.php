@@ -47,6 +47,8 @@ class Kernel extends HttpKernel
             \App\Http\Middleware\SanitizeCmsListFilters::class,
             // Ends a CMS session once its admin's password has changed.
             \App\Http\Middleware\BindAdminSessionToPassword::class,
+            // Ends a CMS session once its admin's second-factor state has changed.
+            \App\Http\Middleware\EnforceAdminTwoFactor::class,
             // Refuses HTML, SVG and scripts on every CMS upload route.
             \App\Http\Middleware\GuardCmsUploads::class,
         ],
@@ -83,6 +85,7 @@ class Kernel extends HttpKernel
         'locale.header' => \App\Http\Middleware\ResolveRequestLocale::class,
         // Reseller API key (/api/v1/*) — see AuthenticateApiKey.
         'api.key' => \App\Http\Middleware\AuthenticateApiKey::class,
+        'catalog.audience' => \App\Http\Middleware\ResolveCatalogAudience::class,
 
 
     ];

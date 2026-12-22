@@ -22,6 +22,9 @@ info:
     A missing, revoked or disabled key, or a call from an IP the key does not
     allow, returns `401 unauthenticated`.
 
+    API keys are **not** protected by two-factor authentication, which applies to
+    signing in to the website. Treat a key like a password and keep it secret.
+
     ## Money
     Orders are paid from your BechaalanyConnect **credits balance** (USD). Top it up
     from the website the same way as any customer. The `price` you see on each
@@ -201,6 +204,10 @@ paths:
         Every product currently for sale, each with its purchasable variations
         (amounts / packages). Out-of-stock items are left out, so refresh this list
         periodically (e.g. every hour) rather than caching it forever.
+
+        The catalog is per account: a product or variation the store has restricted to other
+        user types is not listed for you, fetching it returns `404 not_found`, and ordering it
+        is refused with `product_unavailable`, exactly like an item that is out of stock.
       operationId: listProducts
       parameters:
         - $ref: "#/components/parameters/Lang"
@@ -249,7 +256,15 @@ paths:
         Charges your balance immediately. See **Placing an order safely** above:
         retrying with the same `client_order_id` returns the original order.
 
-        Which recipient field to send depends on the variation's `required_fields`.
+        Which recipient field to send depends on the variation's `required_fields`. `inputs`
+        lists everything checkout asks for, including inputs a supplier declares. An input of
+        kind `whatsapp` is sent in `recipient_user`, as a phone number (`+96171123456`,
+        `0071123456` or `71123456` are all accepted and stored in international form). Any
+        extra input goes in `recipient_fields`, keyed by its `key`.
+
+        A missing or malformed input is refused before anything is charged:
+        `recipient_user_required`, `recipient_phone_required`, `recipient_field_required`
+        (field `key`) or `recipient_invalid` (`field`, `kind`), each with HTTP 422.
 
         **Quantity:**
         - For `coin` and `social` products, `quantity` is the real amount, for example
@@ -451,10 +466,24 @@ components:
         unit_label: { type: string, nullable: true, example: Coins }
         min_quantity: { type: integer, example: 1 }
         max_quantity: { type: integer, example: 100 }
+        custom_amount:
+          type: boolean
+          description: "For `coin` and `social` products. `false` means this variation is a fixed quota and `quantity` must be 1; `true` means `quantity` is a free amount between `min_quantity` and `max_quantity`. A single product can list both kinds."
         required_fields:
           type: array
           items: { type: string, enum: [recipient_user, recipient_phone_number] }
           example: [recipient_user]
+        inputs:
+          type: array
+          description: Everything checkout asks for on this variation, in order.
+          items:
+            type: object
+            properties:
+              key: { type: string, example: recipient_user, description: "`recipient_user`, `recipient_phone_number`, or an extra key sent in `recipient_fields`." }
+              kind: { type: string, enum: [user_id, phone, whatsapp, link, text, number, select] }
+              required: { type: boolean }
+              label: { type: object, nullable: true, description: "Optional `{en, ar}` wording." }
+              options: { type: array, nullable: true, items: { type: object }, description: "For `select` only: `[{value, label}]`." }
 
     NewOrder:
       type: object
@@ -470,6 +499,10 @@ components:
           type: string
           pattern: '^\+?[0-9]{7,15}$'
           example: "+96171123456"
+        recipient_fields:
+          type: object
+          additionalProperties: { type: string, maxLength: 255 }
+          description: Extra inputs listed in the variation's `inputs`, keyed by `key`.
         client_order_id:
           type: string
           maxLength: 191
@@ -489,6 +522,7 @@ components:
         total_price: { type: number, example: 9.5, description: Amount charged in USD. }
         recipient_user: { type: string, nullable: true }
         recipient_phone_number: { type: string, nullable: true }
+        recipient_inputs: { type: object, additionalProperties: { type: string }, description: "What checkout asked and what was answered, `key` → value." }
         codes:
           type: array
           items: { type: string }

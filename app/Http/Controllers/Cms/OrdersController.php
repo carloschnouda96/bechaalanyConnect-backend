@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use App\Support\CmsDraftFlag;
+use App\Support\PhoneNumber;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\NotificationController;
@@ -22,7 +23,7 @@ use App\Services\Credits\InsufficientCreditsException;
 use App\Services\Credits\StatusChangeRefusedException;
 use App\Services\Credits\StatusChangeOutcome;
 use App\Services\Credits\SupplierFailedOrderException;
-use App\Services\Reseller\OrderWebhooks;
+use App\Services\Orders\OrderOutcomeNotifier;
 use App\Services\Suppliers\SupplierOrderFulfillment;
 use App\Services\Suppliers\SupplierOrderResult;
 
@@ -62,6 +63,45 @@ class OrdersController extends Controller
         }
     }
 
+    /**
+     * The recipient number is a plain text field here. Changing it is how staff correct a
+     * customer's typo, but it must still be a Lebanese mobile (stored in the one shape the
+     * connectors read), and never after a supplier has the order: the supplier would hold
+     * the old number while the order claimed the new one.
+     */
+    private function guardRecipientPhone(Request $request, int $id): void
+    {
+        if (!$request->has('recipient_phone_number')) {
+            return;
+        }
+
+        $order = Order::withoutGlobalScope('cms_draft_flag')->find($id);
+        $new = trim((string) $request->input('recipient_phone_number'));
+        $current = trim((string) ($order->recipient_phone_number ?? ''));
+
+        if (!$order || $new === $current) {
+            return;
+        }
+
+        if (filled($order->external_order_id)) {
+            throw ValidationException::withMessages([
+                'recipient_phone_number' => ['A supplier already has this order; its number can no longer be changed here.'],
+            ]);
+        }
+
+        if ($new === '') {
+            return;
+        }
+
+        if (!PhoneNumber::isLebaneseMobile($new)) {
+            throw ValidationException::withMessages([
+                'recipient_phone_number' => ['Enter a Lebanese mobile number, for example 03 123 456 or 71 123 456.'],
+            ]);
+        }
+
+        $request->merge(['recipient_phone_number' => PhoneNumber::toLebaneseNational($new)]);
+    }
+
     public function update(Request $request, $id)
     {
         // Validated before the vendor write so an out-of-range status is rejected
@@ -77,6 +117,8 @@ class OrdersController extends Controller
 
         // The vendor's draft flag skips its validation and nulls any field left out.
         CmsDraftFlag::strip($request);
+
+        $this->guardRecipientPhone($request, (int) $id);
 
         $redirect = $this->cmsPageController->update($request, $id, 'orders', 'App\Order', self::class);
 
@@ -131,7 +173,12 @@ class OrdersController extends Controller
                 Order::STATUS_REJECTED,
                 Order::STATUS_PENDING,
             ])],
+            // Missing means true: only a form that rendered the toggle sends it, and it
+            // posts a hidden 0 first so an unchecked box really arrives as 0.
+            'notify_customer' => ['sometimes', 'boolean'],
         ]);
+
+        $notifyCustomer = (bool) ($data['notify_customer'] ?? true);
 
         $ids = collect(explode(',', $data['ids']))
             ->map(fn ($id) => (int) trim($id))
@@ -195,7 +242,7 @@ class OrdersController extends Controller
         // owes N customers a message, and it goes out through the same notify() the
         // single-record path uses so the two cannot say different things.
         foreach ($toNotify as [$outcome, $id]) {
-            $this->notify($outcome, $id);
+            $this->notify($outcome, $id, $notifyCustomer);
         }
 
         return back()->with('success', $this->bulkSummary($applied, $unchanged, $failures));
@@ -410,17 +457,19 @@ class OrdersController extends Controller
      * code does not exist yet at this point: FulfillSupplierOrderJob is dispatched from
      * the same commit and fills orders.code afterwards. It links to My Orders instead.
      */
-    private function notify(StatusChangeOutcome $outcome, int $orderId): void
+    private function notify(StatusChangeOutcome $outcome, int $orderId, bool $notifyCustomer = true): void
     {
         if (!in_array($outcome->to, [Order::STATUS_APPROVED, Order::STATUS_REJECTED], true)) {
             return;
         }
 
-        // Reseller webhook (API orders only). An approval that hands the order to a
-        // supplier is not the end of it: SupplierOrderFulfillment fires the webhook
-        // once the supplier completes it (or refunds and rejects it).
-        if (!$outcome->shouldFulfill) {
-            OrderWebhooks::orderFinalized($orderId);
+        $notifier = app(OrderOutcomeNotifier::class);
+        $adminId = auth('admin')->id();
+
+        if ($outcome->to === Order::STATUS_REJECTED) {
+            $notifier->rejected($orderId, OrderOutcomeNotifier::TRIGGER_ADMIN_REJECT, $notifyCustomer, $adminId);
+
+            return;
         }
 
         $order = Order::withoutGlobalScope('cms_draft_flag')->find($orderId);
@@ -429,35 +478,17 @@ class OrdersController extends Controller
             return;
         }
 
-        try {
-            NotificationController::createOrderStatusNotification(
-                $order->users_id,
-                $orderId,
-                $outcome->to,
-                $outcome->from,
-                $order->total_price
-            );
-        } catch (\Throwable $e) {
-            Log::error('Order status notification failed', ['order_id' => $orderId, 'exception' => $e]);
-        }
-
-        $user = User::find($order->users_id);
-
-        if (!$user || blank($user->email)) {
+        // Approving a supplier order only hands it to the supplier, so the customer is told
+        // when the supplier delivers (SupplierOrderFulfillment) — unless it is already
+        // delivered (rejected, delivered late, then re-approved). A manual product is
+        // delivered by the approval itself. This is decided from the order, not from
+        // $outcome->shouldFulfill, which is false on a re-approval.
+        if (OrderOutcomeNotifier::isSupplierOrder($order)
+            && $order->external_status !== SupplierOrderResult::COMPLETED) {
             return;
         }
 
-        $approved = $outcome->to === Order::STATUS_APPROVED;
-        $view = $approved ? 'emails.order-approved' : 'emails.order-rejected';
-        $subjectKey = $approved ? 'emails.subjects.order_approved' : 'emails.subjects.order_rejected';
-
-        try {
-            Mail::send($view, ['user' => $user, 'order' => $order], function ($message) use ($user, $subjectKey) {
-                $message->to($user->email)->subject(__($subjectKey));
-            });
-        } catch (\Throwable $e) {
-            Log::error('Order status email failed', ['order_id' => $orderId, 'exception' => $e]);
-        }
+        $notifier->delivered($orderId, OrderOutcomeNotifier::TRIGGER_ADMIN_APPROVE, $notifyCustomer, $adminId);
     }
 
     /**

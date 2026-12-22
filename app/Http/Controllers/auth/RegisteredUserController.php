@@ -339,13 +339,14 @@ class RegisteredUserController extends Controller
         Cache::forget(self::handleKey($token));
         Cache::forget(self::pendingKey($email));
 
-        $token = $user->createToken('api-token')->plainTextToken;
+        // Only creates or verifies an account, which cannot have a second factor yet; the gate is
+        // defence in depth so no mint site can ever bypass one.
+        $gate = app(\App\Services\TwoFactor\LoginGate::class);
+        if ($gate->mustChallenge($user, $request)) {
+            return $gate->complete($user, \App\Services\TwoFactor\LoginGate::VIA_VERIFY, $request);
+        }
 
-        return response()->json([
-            'message' => __('api.auth.email_verified'),
-            'token' => $token,
-            'user' => $user,
-        ], 200);
+        return $gate->tokenResponse($user, \App\Services\TwoFactor\LoginGate::VIA_VERIFY, ['message' => __('api.auth.email_verified')]);
     }
 
     /** @return User|\Illuminate\Http\JsonResponse */
@@ -631,7 +632,10 @@ class RegisteredUserController extends Controller
         // existing session before issuing the new one.
         $user->tokens()->delete();
 
-        $token = $user->createToken('api-token')->plainTextToken;
+        // A reset proves only the inbox. With a second factor on the account no token is minted:
+        // the owner signs in and is asked for the code.
+        $twoFactor = app(\App\Services\TwoFactor\StorefrontTwoFactor::class)->isEnabled($user);
+        $token = $twoFactor ? null : $user->createToken('api-token')->plainTextToken;
 
         try {
             Mail::send('emails.password-changed', compact('user', 'apiAccessRevoked'), function ($message) use ($user) {
@@ -641,6 +645,10 @@ class RegisteredUserController extends Controller
             // The password IS already changed; a failed courtesy email must not
             // turn a successful reset into an error for the user.
             Log::error('Password-changed notification failed', ['exception' => $e]);
+        }
+
+        if ($twoFactor) {
+            return response()->json(['message' => __('api.auth.password_reset'), 'two_factor_required' => true], 200);
         }
 
         return response()->json(['message' => __('api.auth.password_reset'), 'token' => $token, 'user' => $user], 200);

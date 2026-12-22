@@ -173,6 +173,10 @@ Route::middleware('locale')->prefix('{locale}')->group(function () {
     // Login with locale
     Route::post('/login', [SessionController::class, 'store'])
         ->middleware('throttle:auth');
+
+    // Second step of a sign-in when the account has two-factor on.
+    Route::post('/two-factor/challenge', [\App\Http\Controllers\TwoFactorChallengeController::class, 'store'])
+        ->middleware('throttle:auth');
 });
 
 Route::middleware('auth:sanctum', 'locale')->prefix('{locale}')->group(function () {
@@ -210,10 +214,19 @@ Route::middleware('auth:sanctum', 'locale')->prefix('{locale}')->group(function 
      | Load `user_types` only — NOT `user_types.priceVariations`. That second level is
      | what dragged the whole price table for every product into this response.
      */
+    // Optional two-factor, managed by the customer. Re-confirmation rules live in the controller.
+    Route::get('/user/two-factor', [\App\Http\Controllers\TwoFactorSettingsController::class, 'show']);
+    Route::post('/user/two-factor/setup', [\App\Http\Controllers\TwoFactorSettingsController::class, 'setup'])->middleware('throttle:write');
+    Route::post('/user/two-factor/confirm', [\App\Http\Controllers\TwoFactorSettingsController::class, 'confirm'])->middleware('throttle:write');
+    Route::post('/user/two-factor/recovery-codes', [\App\Http\Controllers\TwoFactorSettingsController::class, 'regenerate'])->middleware('throttle:write');
+    Route::delete('/user/two-factor/devices', [\App\Http\Controllers\TwoFactorSettingsController::class, 'forgetDevices'])->middleware('throttle:write');
+    Route::delete('/user/two-factor', [\App\Http\Controllers\TwoFactorSettingsController::class, 'disable'])->middleware('throttle:write');
+
     Route::get('/user/profile', function (Request $request) {
         $user = $request->user()->loadMissing('user_types')->loadRecentActivity();
 
         return response()->json([
+            'two_factor_enabled' => app(\App\Services\TwoFactor\StorefrontTwoFactor::class)->isEnabled($user),
             'user' => $user,
             'orders' => $user->orders,
             'credits' => $user->credits,
@@ -253,19 +266,19 @@ Route::middleware('locale')->prefix('{locale}')->group(function () {
     Route::get('/general', [GeneralController::class, 'index']);
 
     //Homepage Route
-    Route::get('/home', [HomepageController::class, 'index']);
+    Route::get('/home', [HomepageController::class, 'index'])->middleware('catalog.audience');
 
     //Category Route
     Route::get('/categories', [CategoryController::class, 'index']);
 
     //Subcategory Route
-    Route::get('/categories/{slug}', [SubcategoryController::class, 'index']);
+    Route::get('/categories/{slug}', [SubcategoryController::class, 'index'])->middleware('catalog.audience');
 
     //Products Route
-    Route::get('/categories/{category_slug}/{subcategory_slug}', [ProductController::class, 'index']);
+    Route::get('/categories/{category_slug}/{subcategory_slug}', [ProductController::class, 'index'])->middleware('catalog.audience');
 
     //Single Product Route
-    Route::get('/categories/{category_slug}/{subcategory_slug}/{slug}', [ProductController::class, 'SingleProduct']);
+    Route::get('/categories/{category_slug}/{subcategory_slug}/{slug}', [ProductController::class, 'SingleProduct'])->middleware('catalog.audience');
 
     //About Page Route
     Route::get('/about', [AboutController::class, 'index']);
@@ -274,7 +287,7 @@ Route::middleware('locale')->prefix('{locale}')->group(function () {
     Route::get('/contact', [ContactController::class, 'index']);
 
     //Search Route
-    Route::get('/search', [SearchController::class, 'index']);
+    Route::get('/search', [SearchController::class, 'index'])->middleware('catalog.audience');
 
     //Get Credits
     Route::get('/credit-types', [CreditsController::class, 'getCredits']);

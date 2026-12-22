@@ -6,8 +6,10 @@ use App\Services\Suppliers\Connectors\AlloSharejleConnector;
 use App\Services\Suppliers\Connectors\BycelConnector;
 use App\Services\Suppliers\Connectors\OneXPanelConnector;
 use App\Services\Suppliers\Connectors\SwiftConnector;
+use App\Services\Suppliers\Connectors\TopupappConnector;
 use App\Services\Suppliers\Connectors\UmanageConnector;
 use App\Services\Suppliers\Connectors\UsharezConnector;
+use App\Services\Suppliers\Connectors\UsharezMobileZoneConnector;
 use App\Services\Suppliers\Connectors\YassenConnector;
 use App\Services\Suppliers\Contracts\SupplierConnector;
 use Illuminate\Contracts\Container\Container;
@@ -20,7 +22,7 @@ use Illuminate\Contracts\Container\Container;
 class SupplierRegistry
 {
     /** @var array<string, class-string<SupplierConnector>> */
-    private array $map = [
+    private const MAP = [
         YassenConnector::KEY => YassenConnector::class,
         SwiftConnector::KEY => SwiftConnector::class,
         OneXPanelConnector::KEY => OneXPanelConnector::class,
@@ -28,7 +30,26 @@ class SupplierRegistry
         UmanageConnector::KEY => UmanageConnector::class,
         BycelConnector::KEY => BycelConnector::class,
         AlloSharejleConnector::KEY => AlloSharejleConnector::class,
+        TopupappConnector::KEY => TopupappConnector::class,
+        UsharezMobileZoneConnector::KEY => UsharezMobileZoneConnector::class,
     ];
+
+    /**
+     * Source keys whose connector is the Yassen platform (Yassen, Allo Sharejle, any future
+     * tenant). They send `quantity x {KEY}_QTY_MULTIPLIER`, so the supplier's min/max/step are
+     * converted back to our units. Derived from the class, so a new tenant cannot be forgotten.
+     *
+     * @return string[]
+     */
+    public static function qtyMultiplierSources(): array
+    {
+        static $keys = null;
+
+        return $keys ??= array_keys(array_filter(
+            self::MAP,
+            fn (string $class) => is_a($class, YassenConnector::class, true)
+        ));
+    }
 
     public function __construct(private Container $container)
     {
@@ -36,15 +57,15 @@ class SupplierRegistry
 
     public function has(string $key): bool
     {
-        return isset($this->map[$key]);
+        return isset(self::MAP[$key]);
     }
 
     public function get(?string $key): ?SupplierConnector
     {
-        if ($key === null || !isset($this->map[$key])) {
+        if ($key === null || !isset(self::MAP[$key])) {
             return null;
         }
-        return $this->container->make($this->map[$key]);
+        return $this->container->make(self::MAP[$key]);
     }
 
     /**
@@ -54,7 +75,7 @@ class SupplierRegistry
      */
     public function all(): array
     {
-        return array_map(fn ($class) => $this->container->make($class), array_values($this->map));
+        return array_map(fn ($class) => $this->container->make($class), array_values(self::MAP));
     }
 
     /**

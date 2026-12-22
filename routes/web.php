@@ -38,9 +38,22 @@ use Illuminate\Support\Facades\Route;
 | `web` is already applied to this file by RouteServiceProvider, so only the
 | throttle is added here.
 */
+// Two steps since task 14: the password is checked without logging in, then a second factor (or a
+// forced enrolment) opens the session. The same URI, so it replaces the vendor route as before.
 Route::prefix(config('hellotree.cms_route_prefix'))
     ->middleware('throttle:cms-login')
-    ->post('login', 'Hellotreedigital\Cms\Controllers\CmsController@login');
+    ->post('login', 'App\Http\Controllers\Cms\AdminLoginController@login');
+
+// The second step. No `admin` middleware, for the same reason as above: the admin is not logged in yet.
+Route::prefix(config('hellotree.cms_route_prefix'))->group(function () {
+    Route::get('two-factor/challenge', 'App\Http\Controllers\Cms\AdminLoginController@showChallenge')->name('admin-2fa-challenge');
+    Route::get('two-factor/enrol', 'App\Http\Controllers\Cms\AdminLoginController@showEnrol')->name('admin-2fa-enrol');
+    Route::middleware('throttle:cms-2fa')->group(function () {
+        Route::post('two-factor/challenge', 'App\Http\Controllers\Cms\AdminLoginController@challenge');
+        Route::post('two-factor/enrol', 'App\Http\Controllers\Cms\AdminLoginController@enrol');
+        Route::post('two-factor/continue', 'App\Http\Controllers\Cms\AdminLoginController@continue');
+    });
+});
 
 Route::get('/', function () {
     return view('welcome');

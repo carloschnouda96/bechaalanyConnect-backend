@@ -84,12 +84,24 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
 
     public function key(): string
     {
-        return self::KEY;
+        return static::KEY;
+    }
+
+    /** This account's block in config/services.php (`usharez`, or a linked account's own). */
+    protected function config(string $key, mixed $default = null): mixed
+    {
+        return config('services.' . static::KEY . '.' . $key, $default);
+    }
+
+    /** Appended to names and category names so a second account's rows are tellable apart. */
+    protected function nameSuffix(): string
+    {
+        return (string) $this->config('name_suffix', '');
     }
 
     public function isEnabled(): bool
     {
-        return (bool) config('services.usharez.enabled');
+        return (bool) $this->config('enabled');
     }
 
     /** A zero/negative divisor would produce INF prices, so treat it as unconfigured. */
@@ -113,7 +125,7 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
         $attempted = 0;
         $failed = 0;
 
-        if ((bool) config('services.usharez.quota_enabled', true)) {
+        if ((bool) $this->config('quota_enabled', true)) {
             $attempted++;
             try {
                 $rows = $this->fetchQuotaFamily();
@@ -131,7 +143,7 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
             }
         }
 
-        if ((bool) config('services.usharez.gifts_enabled', true)) {
+        if ((bool) $this->config('gifts_enabled', true)) {
             $attempted++;
             try {
                 $rows = $this->fetchGiftFamily();
@@ -235,9 +247,9 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
 
             $out[] = new SupplierProduct(
                 externalId: self::FAMILY_QUOTA . ':' . $key,
-                name: $entries[0]['label'],
+                name: $entries[0]['label'] . $this->nameSuffix(),
                 categoryExternalId: self::CATEGORY_QUOTA,
-                categoryName: 'Internet Quota Bundles',
+                categoryName: 'Internet Quota Bundles' . $this->nameSuffix(),
                 categoryImage: null,
                 unitCost: $this->toUsd((float) $chosen['price_lbp'], 'lbp'),
                 // No availability flag: listed = available, unless the only rows
@@ -274,8 +286,8 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
     {
         $rows = $this->extractList($this->client->alfaGifts());
         $out = [];
-        $maxQty = max(1, (int) config('services.usharez.gift_max_qty', 10));
-        $currency = (string) config('services.usharez.gifts_currency', 'usd');
+        $maxQty = max(1, (int) $this->config('gift_max_qty', 10));
+        $currency = (string) $this->config('gifts_currency', 'usd');
 
         foreach ($rows as $raw) {
             if (is_string($raw)) {
@@ -298,9 +310,9 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
 
             $out[] = new SupplierProduct(
                 externalId: self::FAMILY_GIFT . ':' . $service,
-                name: $service,
+                name: $service . $this->nameSuffix(),
                 categoryExternalId: self::CATEGORY_GIFT,
-                categoryName: 'Alfa Gifts',
+                categoryName: 'Alfa Gifts' . $this->nameSuffix(),
                 categoryImage: null,
                 unitCost: $this->toUsd((float) $price, $currency),
                 available: $this->firstBool($raw, ['available', 'in_stock', 'active'], true),
@@ -382,7 +394,7 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
         // 11.0 → 11 (int, as the docs show); 16.5 stays a float.
         $quotaSize = $size == (int) $size ? (int) $size : $size;
 
-        if (!(bool) config('services.usharez.quota_async', true)) {
+        if (!(bool) $this->config('quota_async', true)) {
             // v1 rollback path — synchronous, so the answer is already terminal.
             $response = $this->client->allocateQuota($phone, $quotaSize);
 
@@ -684,7 +696,7 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
             return null;
         }
 
-        return config('services.usharez.phone_format', 'national8') === 'strip_leading_zero'
+        return $this->config('phone_format', 'national8') === 'strip_leading_zero'
             ? ltrim($digits, '0')
             : $digits;
     }
@@ -727,7 +739,7 @@ class UsharezConnector implements SupplierConnector, PartialCatalogAware, HasCre
 
         return $this->resolvedRate = ExchangeRate::lbpPerUsd(
             'usharez_lbp_per_usd',
-            'services.usharez.lbp_per_usd'
+            'services.' . static::KEY . '.lbp_per_usd'
         );
     }
 

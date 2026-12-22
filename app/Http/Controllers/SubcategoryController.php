@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Category;
 use App\Product;
+use App\Services\Catalog\CatalogAudience;
 use App\Subcategory;
 use Illuminate\Http\Request;
 
@@ -26,7 +27,7 @@ class SubcategoryController extends Controller
             ->orderBy('ht_pos')
             ->get();
 
-        $products = Product::listable()
+        $products = Product::listableFor(CatalogAudience::fromRequest(request()))
             ->whereHas('subcategory', function ($query) use ($category) {
                 $query->where('is_active', 1)
                     ->where('category_id', $category->id)

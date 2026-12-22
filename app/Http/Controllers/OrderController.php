@@ -36,6 +36,8 @@ class OrderController extends Controller
 
         $orders = Order::where('users_id', auth()->id())
             ->with([
+                // Order pages never read the tier table, and it lists every user type's price.
+                'product_variation' => fn ($q) => $q->without('priceVariations'),
                 'product_variation.product',
                 // Column-restricted on purpose. Order::users() resolves to App\User,
                 // which had no $hidden, so loading the whole row put the bcrypt
@@ -76,6 +78,8 @@ class OrderController extends Controller
         $order = Order::where('users_id', auth()->id())
             ->where('id', $id)
             ->with([
+                // Order pages never read the tier table, and it lists every user type's price.
+                'product_variation' => fn ($q) => $q->without('priceVariations'),
                 'product_variation.product',
                 // Same allow-list as getUserOrders — this response feeds the same
                 // receipt PDF, which is the only consumer of these customer fields.
@@ -105,8 +109,9 @@ class OrderController extends Controller
         }
 
         $usage = null;
-        if ((int) $order->statuses_id === Order::STATUS_APPROVED && $order->external_source === 'usharez') {
-            $connector = $registry->get('usharez');
+        if ((int) $order->statuses_id === Order::STATUS_APPROVED && $order->external_source) {
+            // Either usharez account (a linked one is a UsharezConnector under its own key).
+            $connector = $registry->get($order->external_source);
             if ($connector instanceof UsharezConnector) {
                 $usage = $connector->quotaUsage($order);
             }
@@ -133,10 +138,14 @@ class OrderController extends Controller
             'quantity' => ['required', 'integer', 'min:1', 'max:' . self::MAX_COINS],
             'recipient_user' => ['nullable', 'string', 'max:255'],
             // Suppliers require a real MSISDN; this previously accepted any string.
-            'recipient_phone_number' => ['nullable', 'string', 'regex:/^\+?[0-9]{7,15}$/'],
+            // Spaces, dashes and Arabic digits are allowed here; RecipientInputs validates the number
+            // for the product that is actually being ordered.
+            'recipient_phone_number' => ['nullable', 'string', 'max:32'],
+            // Extra inputs a supplier declares for a variation (see RecipientInputs).
+            'recipient_fields' => ['nullable', 'array', 'max:10'],
+            'recipient_fields.*' => ['nullable', 'string', 'max:255'],
         ], [
             'product_variation_id.exists' => __('api.orders.unavailable'),
-            'recipient_phone_number.regex' => __('api.orders.invalid_phone'),
         ]);
 
         // KYC, stock, recipient rules, quantity bounds, tier pricing and the locked

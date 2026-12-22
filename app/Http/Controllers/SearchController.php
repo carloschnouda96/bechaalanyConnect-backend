@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Product;
+use App\Services\Catalog\CatalogAudience;
 use Illuminate\Http\Request;
 
 class SearchController extends Controller
@@ -38,7 +39,7 @@ class SearchController extends Controller
         // Escape LIKE metacharacters so they are matched literally.
         $term = addcslashes($validated['name'], '%_\\');
 
-        $products = Product::listable()
+        $products = Product::listableFor(CatalogAudience::fromRequest($request))
             ->whereHas('translations', function ($query) use ($term) {
                 $query->where('locale', app()->getLocale())
                     ->where('name', 'like', '%' . $term . '%');

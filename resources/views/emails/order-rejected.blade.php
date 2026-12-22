@@ -1,6 +1,6 @@
 <h2>{{ __('emails.order_rejected.greeting', ['name' => $user['username'] ? $user['username'] : 'User']) }}</h2>
 <br>
-{{ __('emails.order_rejected.body') }}
+{{ !empty($supplierFailed) ? __('emails.order_rejected.supplier_body') : __('emails.order_rejected.body') }}
 <br><br>
 {{ __('emails.order_rejected.order_label') }} #{{ $order['id'] }}
 <br>

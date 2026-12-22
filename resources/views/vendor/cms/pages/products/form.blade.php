@@ -117,5 +117,6 @@
 
     @if (isset($row, $editor))
         @include('cms::pages/products/_variations')
+        @include('cms::pages/products/_visibility')
     @endif
 @endsection

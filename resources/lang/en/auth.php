@@ -13,6 +13,11 @@ return [
     |
     */
 
+    'two_factor_expired' => 'Your sign-in expired. Please sign in again.',
+    'two_factor_invalid' => 'That code is not valid.',
+    'two_factor_throttled' => 'Too many wrong codes. Try again in a few minutes.',
+    'two_factor_already' => 'Two-factor authentication is already on.',
+    'two_factor_disabled' => 'Two-factor authentication is off.',
     'too_many_failures' => 'Too many failed sign-in attempts. Try again later, or reset your password.',
     'failed' => 'These credentials do not match our records. If you just signed up, use the link in your verification email first.',
     'password' => 'The provided password is incorrect',

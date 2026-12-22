@@ -290,6 +290,8 @@
                                             class="btn btn-primary btn-sm {{ $page['edit'] ? '' : 'opacity-half' }} mb-2">Edit</a>
                                         <a href="{{ url(config('hellotree.cms_route_prefix') . '/users/' . $row['id'] . '/balance') }}"
                                             class="btn btn-secondary btn-sm mb-2">Balance</a>
+                                        <a href="{{ url(config('hellotree.cms_route_prefix') . '/users/' . $row['id'] . '/two-factor') }}"
+                                            class="btn btn-secondary btn-sm mb-2">2FA</a>
                                     @endif
                                 @endif
                                 @if ($page['delete'] || !request()->get('admin')['admin_role_id'])

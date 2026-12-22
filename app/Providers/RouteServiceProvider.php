@@ -167,6 +167,10 @@ class RouteServiceProvider extends ServiceProvider
             ]);
         });
 
+        // The second step of the CMS sign-in: a coarse flood guard per network. The per-admin decision
+        // is TwoFactorThrottle's, which strangers cannot spend (a pending state needs the password).
+        RateLimiter::for('cms-2fa', fn (Request $request) => Limit::perMinute(10)->by('cms-2fa:' . ClientIp::network((string) $request->ip())));
+
         // Generous ceiling for the CMS/web group as a whole, so a single client
         // cannot saturate PHP-FPM workers through the admin panel.
         RateLimiter::for('web', function (Request $request) {

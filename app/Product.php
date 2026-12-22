@@ -129,6 +129,48 @@ class Product extends Model  implements TranslatableContract
         });
     }
 
+    /**
+     * Products this audience may see. A product with no `product_visibility` row is visible
+     * to everyone; a row restricts it to its allow-list (see the migration). One NOT EXISTS
+     * over primary keys, so it adds no join and no duplicates.
+     */
+    public function scopeVisibleTo($query, \App\Services\Catalog\CatalogAudience $audience)
+    {
+        return $query->whereNotExists(function ($q) use ($audience) {
+            $q->selectRaw('1')
+                ->from('product_visibility as pv')
+                ->whereColumn('pv.product_id', $this->getTable() . '.id');
+
+            if ($audience->isGuest()) {
+                $q->where('pv.public', 0);
+            } else {
+                $q->whereNotExists(function ($allowed) use ($audience) {
+                    $allowed->selectRaw('1')
+                        ->from('product_visibility_user_types as pvut')
+                        ->whereColumn('pvut.product_id', 'pv.product_id')
+                        ->where('pvut.user_types_id', $audience->userTypeId);
+                });
+            }
+        });
+    }
+
+    /**
+     * listable() for a given viewer: sellable, visible to them, and with at least one
+     * variation THEY could buy. Without the last part a product whose only in-stock
+     * variations are hidden from this viewer would still be listed, opening onto nothing.
+     */
+    public function scopeListableFor($query, \App\Services\Catalog\CatalogAudience $audience)
+    {
+        return $query->sellable()->visibleTo($audience)->whereHas('variations', function ($q) use ($audience) {
+            $q->where('is_active', 1)
+                ->where(function ($inner) {
+                    $inner->whereNull('supplier_status')
+                        ->orWhere('supplier_status', self::SUPPLIER_AVAILABLE);
+                })
+                ->visibleToVariation($audience);
+        });
+    }
+
     public function variations()
     {
         return $this->hasMany(ProductsVariation::class, 'product_id');
