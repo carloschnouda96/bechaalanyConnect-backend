@@ -15,7 +15,7 @@
         @if ($codes)
             <div class="alert alert-warning">
                 <strong>Save these recovery codes now.</strong> Each works once. They will not be shown again.
-                <ul class="list-unstyled mb-0 mt-2" style="font-family:monospace;columns:2">@foreach ($codes as $c)<li>{{ $c }}</li>@endforeach</ul>
+                @include('cms::pages/login/_recovery-codes')
             </div>
         @endif
 

@@ -6,9 +6,7 @@
 			<img src="{{ url(config('hellotree.logo')) }}" alt="{{ config('hellotree.home_title') }}">
 			<h1>Save your recovery codes</h1>
 			<p class="bc-login-sub">Each code works once if you lose your phone. They will not be shown again.</p>
-			<ul class="list-unstyled" style="font-family:monospace;columns:2">
-				@foreach ($codes as $c)<li>{{ $c }}</li>@endforeach
-			</ul>
+			@include('cms::pages/login/_recovery-codes')
 			<form method="post" action="{{ $action }}">
 				@csrf
 				<label class="d-block my-3"><input type="checkbox" required> I saved them</label>
