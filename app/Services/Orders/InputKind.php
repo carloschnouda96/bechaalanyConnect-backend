@@ -12,6 +12,8 @@ final class InputKind
     public const TEXT = 'text';
     public const NUMBER = 'number';
     public const SELECT = 'select';
+    /** A dollar amount within the spec's range, in fixed steps (see AmountPricing). */
+    public const AMOUNT = 'amount';
 
-    public const ALL = [self::USER_ID, self::PHONE, self::WHATSAPP, self::LINK, self::TEXT, self::NUMBER, self::SELECT];
+    public const ALL = [self::USER_ID, self::PHONE, self::WHATSAPP, self::LINK, self::TEXT, self::NUMBER, self::SELECT, self::AMOUNT];
 }

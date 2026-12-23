@@ -105,7 +105,14 @@ class OrderPlacement
             );
         }
 
-        $totalPrice = self::totalFor($variation, $user, $quantity);
+        // "Type any amount" variations: the price is the sum of the fixed amounts it is sent as.
+        // No amount, or a part that is not priced, is refused by the zero check below.
+        $isAmount = AmountPricing::spec($variation) !== null;
+        $amountCents = $isAmount ? (int) RecipientInputs::amountCents($recipient['snapshot']) : 0;
+
+        $totalPrice = $isAmount
+            ? round((float) AmountPricing::totalFor($variation, $user, $amountCents), 3)
+            : self::totalFor($variation, $user, $quantity);
 
         // A $0 total would be accepted by the balance check and write no ledger row, so the
         // customer gets it free while the supplier still charges us. Supplier feeds do send
@@ -117,7 +124,9 @@ class OrderPlacement
         $shortfall = null;
         $existing = null;
 
-        $cost = self::costFor($variation, $quantity);
+        $cost = $isAmount
+            ? AmountPricing::costFor($variation, $amountCents)
+            : self::costFor($variation, $quantity);
 
         $order = DB::transaction(function () use ($user, $input, $quantity, $totalPrice, $cost, $source, $clientOrderId, $autoApprove, $recipient, &$shortfall, &$existing) {
             $lockedUser = User::where('id', $user->id)->lockForUpdate()->first();

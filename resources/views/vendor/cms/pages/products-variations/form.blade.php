@@ -203,6 +203,9 @@
 
             {{-- 3 · Price --}}
             <p class="pe-section-title font-weight-bold text-uppercase text-muted mb-2 mt-2">Price</p>
+            @if (isset($row) && ($row['external_type'] ?? null) === \App\Services\Suppliers\Connectors\UmanageConnector::TYPE_SMS_CREDIT_CUSTOM)
+                <p class="alert alert-info">Customers type any amount here. The price is the sum of the fixed amounts it is sent as, so the price below is not charged: change the prices of the fixed amounts instead.</p>
+            @endif
             <div class="form-row">
                 <div class="form-group col-md-4">
                     @include('cms::components/form-fields/label', ['label' => 'Cost price $', 'required' => true, 'description' => 'What one unit costs you — used for profit reports and for a profit % price. Never shown to customers.'])

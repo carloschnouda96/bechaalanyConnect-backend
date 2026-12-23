@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Category;
 use App\Product;
 use App\Services\Catalog\CatalogAudience;
+use App\Services\Orders\AmountPricing;
 use App\ProductsVariation;
 use App\Subcategory;
 use Illuminate\Http\Request;
@@ -58,7 +59,13 @@ class ProductController extends Controller
                 $query->where('slug', $slug);
             })
             ->orderBy('ht_pos')
-            ->get();
+            ->get()
+            ->each(function (ProductsVariation $variation) use ($audience) {
+                // "Type any amount" rows carry the viewer's own prices, for the live total.
+                if ($prices = AmountPricing::priceTable($variation, $audience)) {
+                    $variation->setAttribute('amount_prices', $prices);
+                }
+            });
         $product = Product::sellable()->visibleTo($audience)->where('slug', $slug)
             ->with(['related_products' => fn ($query) => $query->listableFor($audience)])
             ->with('product_type')

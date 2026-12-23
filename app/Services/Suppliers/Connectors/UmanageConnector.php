@@ -4,6 +4,10 @@ namespace App\Services\Suppliers\Connectors;
 
 use App\Order;
 use App\ProductsVariation;
+use App\Services\Orders\AmountPricing;
+use App\Services\Orders\InputKind;
+use App\Services\Orders\InputSpec;
+use App\Services\Orders\RecipientInputs;
 use App\Services\Suppliers\Contracts\PartialCatalogAware;
 use App\Services\Suppliers\Contracts\ParksBeforeWrite;
 use App\Services\Suppliers\Contracts\SupplierConnector;
@@ -19,12 +23,15 @@ use Illuminate\Support\Facades\Log;
 /**
  * U-Manage adapter (https://api.umanageapp.uk/api/v1/external).
  *
- * The most multi-headed supplier here: FIVE sellable families across three
+ * The account behind it is the client's "Abou Walid Store" (store 14).
+ *
+ * The most multi-headed supplier here: SIX sellable families across three
  * order endpoints, all scoped by a store id the client discovers at runtime.
  *
  *   bundle            /stock            → POST /orders          (async)
  *   sms-credit        /sms-products     → POST /sms-orders      (async)
  *   sms-gift          /sms-products     → POST /sms-orders      (async)
+ *   sms-validity      /sms-products     → POST /sms-orders      (async, touch only)
  *   telecom-voucher   /telecom-products → POST /telecom-orders  (sync, returns a code)
  *   telecom-recharge  /telecom-products → POST /telecom-orders  (sync)
  *
@@ -47,14 +54,26 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
     public const FAMILY_BUNDLE = 'bundle';
     public const FAMILY_SMS_CREDIT = 'sms-credit';
     public const FAMILY_SMS_GIFT = 'sms-gift';
+    public const FAMILY_SMS_VALIDITY = 'sms-validity';
     public const FAMILY_TELECOM_VOUCHER = 'telecom-voucher';
     public const FAMILY_TELECOM_RECHARGE = 'telecom-recharge';
 
     public const CATEGORY_BUNDLE = 'umanage-bundles';
     public const CATEGORY_SMS_CREDIT = 'umanage-sms-credit';
     public const CATEGORY_SMS_GIFT = 'umanage-sms-gifts';
+    public const CATEGORY_SMS_VALIDITY = 'umanage-sms-validity';
     public const CATEGORY_TELECOM_VOUCHER = 'umanage-telecom-vouchers';
     public const CATEGORY_TELECOM_RECHARGE = 'umanage-telecom-recharge';
+
+    /** external_type of the "type any amount" credit row, external_id `sms-credit:{carrier}:custom`. */
+    public const TYPE_SMS_CREDIT_CUSTOM = 'sms-credit-custom';
+    private const CUSTOM_REF = 'custom';
+
+    /** Biggest credit U-Manage sends in one transfer; a larger order becomes several rows. */
+    private const SMS_CHUNK_CENTS = 300;
+
+    /** /sms-orders pages read to find every part of a split order (50 rows each, newest first). */
+    private const SPLIT_LOOKUP_PAGES = 4;
 
     /** Delivered to a phone number → Telecommunication Charge. */
     private const PRODUCT_TYPE_TELECOM = 3;
@@ -123,14 +142,17 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
         if ((bool) config('services.umanage.sms_enabled', true)) {
             $attempted++;
             try {
-                [$credits, $gifts] = $this->fetchSmsFamilies();
+                [$credits, $gifts, $validity] = $this->fetchSmsFamilies();
                 if ($credits !== []) {
                     $scopes[] = self::FAMILY_SMS_CREDIT . ':';
                 }
                 if ($gifts !== []) {
                     $scopes[] = self::FAMILY_SMS_GIFT . ':';
                 }
-                $out = array_merge($out, $credits, $gifts);
+                if ($validity !== []) {
+                    $scopes[] = self::FAMILY_SMS_VALIDITY . ':';
+                }
+                $out = array_merge($out, $credits, $gifts, $validity);
             } catch (\Throwable $e) {
                 $failed++;
                 Log::warning('U-Manage sms-products fetch failed', ['error' => $e->getMessage()]);
@@ -222,10 +244,10 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
     /**
      * /sms-products carries two lists. `credits[]` groups by carrier and holds a
      * `pricing[]` table of {amount_usd, price_lbp} — one product per priced row.
-     * min/max/increment imply more amounts than are priced, but synthesising them
-     * would invent prices, so only what the API actually prices is imported.
+     * Amounts above the priced ones are sold by one "type any amount" row per carrier
+     * (customCreditRow()), priced from these rows rather than from invented prices.
      *
-     * @return array{0: SupplierProduct[], 1: SupplierProduct[]} [credits, gifts]
+     * @return array{0: SupplierProduct[], 1: SupplierProduct[], 2: SupplierProduct[]} [credits, gifts, validity]
      */
     private function fetchSmsFamilies(): array
     {
@@ -233,7 +255,7 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
 
         if (array_key_exists('has_sms_service', $body) && !$body['has_sms_service']) {
             Log::warning('U-Manage store has no SMS service — skipping SMS families.');
-            return [[], []];
+            return [[], [], []];
         }
 
         $this->checkRateAgainstFaceValue($body);
@@ -245,6 +267,7 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
             }
             $carrier = strtolower((string) ($this->firstScalar($group, ['carrier_type', 'carrier']) ?? 'alfa'));
 
+            $priced = [];
             foreach ($this->asList($group['pricing'] ?? []) as $row) {
                 if (!is_array($row)) {
                     continue;
@@ -256,6 +279,7 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
                 }
 
                 $amountRef = $this->trimNumber($amount);
+                $priced[(int) round($amount * 100)] = (float) $price;
 
                 $credits[] = new SupplierProduct(
                     externalId: self::FAMILY_SMS_CREDIT . ':' . $carrier . ':' . $amountRef,
@@ -269,6 +293,10 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
                     qtyValues: ['min' => 1, 'max' => 1],
                     externalType: self::FAMILY_SMS_CREDIT,
                 );
+            }
+
+            if ($custom = $this->customCreditRow($group, $carrier, $priced)) {
+                $credits[] = $custom;
             }
         }
 
@@ -304,7 +332,88 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
             );
         }
 
-        return [$credits, $gifts];
+        $validity = [];
+        foreach ($this->asList($body['validity'] ?? []) as $row) {
+            $code = is_array($row) ? $this->firstScalar($row, ['product_code', 'days']) : null;
+            $price = is_array($row) ? $this->firstNumeric($row, ['price_lbp', 'price']) : null;
+            if ($code === null || $price === null || $price <= 0) {
+                continue;
+            }
+
+            $validity[] = new SupplierProduct(
+                externalId: self::FAMILY_SMS_VALIDITY . ':touch:' . $code,
+                name: 'Touch ' . (string) ($this->firstScalar($row, ['name']) ?? "{$code} Days Validity"),
+                categoryExternalId: self::CATEGORY_SMS_VALIDITY,
+                categoryName: 'Touch Validity',
+                categoryImage: null,
+                unitCost: $this->toUsd((float) $price),
+                available: true,
+                productTypeId: self::PRODUCT_TYPE_TELECOM,
+                qtyValues: ['min' => 1, 'max' => 1],
+                externalType: self::FAMILY_SMS_VALIDITY,
+            );
+        }
+
+        return [$credits, $gifts, $validity];
+    }
+
+    /**
+     * The "type any amount" row: any credit from the store's minimum up to its maximum, in its own
+     * steps. Off until UMANAGE_SMS_CUSTOM_MAX_USD is set, which also caps the amount, so it can be
+     * opened gradually. Every amount one transfer can carry must be priced, because a bigger order
+     * is charged as the sum of its transfers (App\Services\Orders\AmountPricing).
+     *
+     * @param array<int,float> $priced  cents => LBP
+     */
+    private function customCreditRow(array $group, string $carrier, array $priced): ?SupplierProduct
+    {
+        $cents = fn (string $key) => (int) round((float) ($this->firstNumeric($group, [$key]) ?? 0) * 100);
+        $min = $cents('min_amount_usd');
+        $step = $cents('increment_usd');
+        $max = min($cents('max_amount_usd'), (int) round((float) config('services.umanage.sms_custom_max_usd', 0) * 100));
+
+        if ($min <= 0 || $step <= 0 || $max <= $min || $min % $step !== 0) {
+            return null;
+        }
+
+        for ($amount = $step; $amount <= self::SMS_CHUNK_CENTS; $amount += $step) {
+            if (($priced[$amount] ?? 0) <= 0) {
+                Log::warning('U-Manage custom credit amount not offered: a transfer size has no price', [
+                    'carrier' => $carrier,
+                    'amount_usd' => $amount / 100,
+                ]);
+
+                return null;
+            }
+        }
+
+        return new SupplierProduct(
+            externalId: self::FAMILY_SMS_CREDIT . ':' . $carrier . ':' . self::CUSTOM_REF,
+            name: ucfirst($carrier) . ' Credit: custom amount',
+            categoryExternalId: self::CATEGORY_SMS_CREDIT,
+            categoryName: 'Credit Top-Ups',
+            categoryImage: null,
+            // The cost of the smallest amount. An order's real cost and price come from AmountPricing.
+            unitCost: $this->toUsd($priced[$min]),
+            available: true,
+            productTypeId: self::PRODUCT_TYPE_TELECOM,
+            qtyValues: ['min' => 1, 'max' => 1],
+            externalType: self::TYPE_SMS_CREDIT_CUSTOM,
+            inputs: [
+                [
+                    'key' => 'amount',
+                    'kind' => InputKind::AMOUNT,
+                    'required' => true,
+                    'range' => [
+                        'min' => $min / 100,
+                        'max' => intdiv($max, $step) * $step / 100,
+                        'step' => $step / 100,
+                        'chunk' => self::SMS_CHUNK_CENTS / 100,
+                    ],
+                ],
+                ['key' => InputSpec::PRIMARY_PHONE, 'kind' => InputKind::PHONE, 'required' => true],
+            ],
+        );
     }
 
     /**
@@ -411,6 +520,7 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
                 self::FAMILY_BUNDLE => $this->placeBundleOrder($order, $ref),
                 self::FAMILY_SMS_CREDIT => $this->placeSmsOrder($order, $ref, 'credit'),
                 self::FAMILY_SMS_GIFT => $this->placeSmsOrder($order, $ref, 'gift'),
+                self::FAMILY_SMS_VALIDITY => $this->placeSmsOrder($order, $ref, 'validity'),
                 self::FAMILY_TELECOM_VOUCHER => $this->placeTelecomOrder($order, $ref, 'voucher'),
                 self::FAMILY_TELECOM_RECHARGE => $this->placeTelecomOrder($order, $ref, 'recharge'),
                 default => throw new UmanageBusinessException("Unrecognised U-Manage external_id: {$externalId}"),
@@ -474,6 +584,15 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
             $carrier = 'alfa';
         }
 
+        $cents = null;
+        if ($code === self::CUSTOM_REF) {
+            $cents = RecipientInputs::amountCents($order->recipient_inputs);
+            if (!$cents) {
+                throw new UmanageBusinessException("Order #{$order->id} has no credit amount.");
+            }
+            $code = AmountPricing::format($cents);
+        }
+
         $response = $this->client->createSmsOrder(
             $productType,
             $code,
@@ -483,13 +602,144 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
         );
         $row = is_array($response['order'] ?? null) ? $response['order'] : [];
 
-        $family = $productType === 'gift' ? self::FAMILY_SMS_GIFT : self::FAMILY_SMS_CREDIT;
+        $family = match ($productType) {
+            'gift' => self::FAMILY_SMS_GIFT,
+            'validity' => self::FAMILY_SMS_VALIDITY,
+            default => self::FAMILY_SMS_CREDIT,
+        };
+
+        if ($cents !== null) {
+            $this->warnOnUnexpectedPrice($order, $row);
+        }
 
         return new SupplierOrderResult(
             externalOrderId: $this->qualifiedOrderId($order, $family, $row),
-            status: $this->mapStatus($row['status'] ?? null),
+            // The answer to a split order speaks for its first transfer only; the poll decides.
+            status: $cents > self::SMS_CHUNK_CENTS
+                ? SupplierOrderResult::PENDING
+                : $this->mapStatus($row['status'] ?? null),
             raw: $response,
         );
+    }
+
+    /** A custom amount is priced by adding up transfers; say so if the store ever charges otherwise. */
+    private function warnOnUnexpectedPrice(Order $order, array $row): void
+    {
+        $paid = $this->firstNumeric($row, ['price_paid_lbp']);
+        $expected = (float) $order->cost_total;
+
+        if ($paid !== null && $expected > 0 && abs($this->toUsd($paid) - $expected) > $expected * 0.01) {
+            Log::warning('U-Manage charged a different cost than expected for a custom credit amount', [
+                'order_id' => $order->id,
+                'expected_usd' => $expected,
+                'charged_usd' => $this->toUsd($paid),
+            ]);
+        }
+    }
+
+    /**
+     * Status of a credit order above one transfer. U-Manage turns it into one row per transfer
+     * ($7 = $3 + $3 + $1) and answers with a single order id, so that row alone would call a
+     * half-delivered order complete, or refund one that was mostly delivered.
+     *
+     * Decided on sums: complete when the completed transfers add up to the amount, failed (and
+     * refunded) only when the failed ones do. Anything else stays pending; once nothing is still
+     * running it is flagged for staff, because part of the credit has been delivered.
+     */
+    private function checkSplitOrder(Order $order, string $ref, int $cents, array $rawStored): SupplierOrderResult
+    {
+        $parts = $this->splitParts($order, $ref, $cents);
+        $sums = [SupplierOrderResult::COMPLETED => 0, SupplierOrderResult::FAILED => 0, SupplierOrderResult::PENDING => 0];
+        foreach ($parts as $part) {
+            $sums[$part['status']] += $part['cents'];
+        }
+
+        $status = SupplierOrderResult::PENDING;
+        $raw = ['parts' => $parts, 'amount_usd' => $cents / 100];
+
+        if ($sums[SupplierOrderResult::COMPLETED] === $cents && $sums[SupplierOrderResult::FAILED] === 0) {
+            $status = SupplierOrderResult::COMPLETED;
+        } elseif ($sums[SupplierOrderResult::FAILED] === $cents && $sums[SupplierOrderResult::COMPLETED] === 0) {
+            $status = SupplierOrderResult::FAILED;
+        } elseif ($sums[SupplierOrderResult::PENDING] === 0 && ($parts !== [] || $order->created_at?->lt(now()->subHour()))) {
+            // Settled without adding up, or its rows are no longer found among the recent orders.
+            $raw['umanage_needs_review'] = true;
+            if (empty($rawStored['umanage_needs_review'])) {
+                Log::critical('U-Manage credit order not fully accounted for — settle it by hand', [
+                    'order_id' => $order->id,
+                    'external_order_id' => $order->external_order_id,
+                    'ordered_usd' => $cents / 100,
+                    'delivered_usd' => $sums[SupplierOrderResult::COMPLETED] / 100,
+                    'failed_usd' => $sums[SupplierOrderResult::FAILED] / 100,
+                ]);
+            }
+        }
+
+        return new SupplierOrderResult($order->external_order_id, $status, $raw);
+    }
+
+    /**
+     * Every row of a split order: those carrying our reference, else the rows created in the same
+     * second for the same number and carrier (how the store's own split orders appear). A row with
+     * someone else's reference is never ours.
+     *
+     * @return array<int,array{order_id:string,cents:int,status:string}>
+     */
+    private function splitParts(Order $order, string $ref, int $cents): array
+    {
+        $rows = [];
+        $parts = [];
+
+        for ($page = 0; $page < self::SPLIT_LOOKUP_PAGES; $page++) {
+            $batch = $this->extractList($this->client->smsOrders(50, $page * 50), ['orders', 'data']);
+            $rows = array_merge($rows, array_filter($batch, 'is_array'));
+            $parts = $this->matchParts($rows, $order, $ref, $cents);
+
+            if (array_sum(array_column($parts, 'cents')) >= $cents || count($batch) < 50) {
+                break;
+            }
+        }
+
+        return $parts;
+    }
+
+    private function matchParts(array $rows, Order $order, string $ref, int $cents): array
+    {
+        $own = null;
+        foreach ($rows as $row) {
+            if ((string) ($row['order_id'] ?? '') === $ref) {
+                $own = $row;
+                break;
+            }
+        }
+        if ($own === null) {
+            return [];
+        }
+
+        $uuid = (string) $order->external_order_uuid;
+        $parts = [];
+        foreach ($rows as $row) {
+            $reference = (string) ($row['app_user_reference'] ?? '');
+            $sameBatch = ($row['created_at'] ?? null) === ($own['created_at'] ?? false)
+                && ($row['recipient_phone'] ?? null) === ($own['recipient_phone'] ?? false)
+                && ($row['carrier_type'] ?? null) === ($own['carrier_type'] ?? null)
+                && ($row['order_type'] ?? null) === ($own['order_type'] ?? null);
+
+            if (($uuid !== '' && $reference === $uuid) || ($reference === '' && $sameBatch)) {
+                $parts[(string) $row['order_id']] = [
+                    'order_id' => (string) $row['order_id'],
+                    'cents' => (int) round((float) ($row['product_code'] ?? 0) * 100),
+                    'status' => $this->mapStatus($row['status'] ?? null),
+                ];
+            }
+        }
+
+        // Not split after all: the one row carries the whole amount.
+        if (isset($parts[$ref]) && $parts[$ref]['cents'] === $cents) {
+            return [$parts[$ref]];
+        }
+
+        return array_values($parts);
     }
 
     private function placeTelecomOrder(Order $order, string $ref, string $mode): SupplierOrderResult
@@ -538,9 +788,14 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
         }
 
         try {
+            $cents = $family === self::FAMILY_SMS_CREDIT ? RecipientInputs::amountCents($order->recipient_inputs) : null;
+            if ($cents > self::SMS_CHUNK_CENTS) {
+                return $this->checkSplitOrder($order, $ref, $cents, $rawStored);
+            }
+
             $response = match ($family) {
                 self::FAMILY_BUNDLE => $this->client->order($ref),
-                self::FAMILY_SMS_CREDIT, self::FAMILY_SMS_GIFT => $this->client->smsOrder($ref),
+                self::FAMILY_SMS_CREDIT, self::FAMILY_SMS_GIFT, self::FAMILY_SMS_VALIDITY => $this->client->smsOrder($ref),
                 self::FAMILY_TELECOM_VOUCHER, self::FAMILY_TELECOM_RECHARGE => $this->client->telecomOrder($ref),
                 default => null,
             };

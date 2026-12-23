@@ -89,7 +89,7 @@
                     </thead>
                     <tbody>
                         @foreach ($rows as $row)
-                            <tr class="pm-row" data-id="{{ $row['id'] }}" data-cost="{{ $row['cost'] ?? '' }}">
+                            <tr class="{{ $row['is_amount'] ? '' : 'pm-row' }}" data-id="{{ $row['id'] }}" data-cost="{{ $row['cost'] ?? '' }}">
                                 <td class="pm-name">
                                     <a href="{{ url($prefix . '/products-variations/' . $row['id'] . '/edit') }}?return_to=product">{{ $row['name'] }}</a>
                                     @if ($row['draft'])
@@ -109,10 +109,15 @@
                                                 title="Return this plan to its own supplier product">Send back</button>
                                     @endif
                                 </td>
-                                <td class="text-right">{{ $row['cost'] === null ? '—' : $fmt($row['cost']) }}</td>
-                                @foreach ($row['cells'] as $column => $cell)
-                                    @include('cms::pages/price-matrix/_cell', ['cells' => $row['cells'], 'cost' => $row['cost']])
-                                @endforeach
+                                @if ($row['is_amount'])
+                                    {{-- "Type any amount": no price of its own (App\Services\Orders\AmountPricing). --}}
+                                    <td colspan="{{ 2 + count($editor['user_types']) }}" class="text-muted">Any amount. Its price is the sum of the fixed amounts it is sent as: change those prices instead.</td>
+                                @else
+                                    <td class="text-right">{{ $row['cost'] === null ? '—' : $fmt($row['cost']) }}</td>
+                                    @foreach ($row['cells'] as $column => $cell)
+                                        @include('cms::pages/price-matrix/_cell', ['cells' => $row['cells'], 'cost' => $row['cost']])
+                                    @endforeach
+                                @endif
                             </tr>
                         @endforeach
                     </tbody>

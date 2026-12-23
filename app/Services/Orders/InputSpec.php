@@ -14,6 +14,7 @@ final class InputSpec
     /**
      * @param array<string,string>|null $label   ['en' => …, 'ar' => …]; null = the storefront default for the kind
      * @param array<int,array{value:string,label:array<string,string>}>|null $options  SELECT only
+     * @param array{min:float,max:float,step:float,chunk:float}|null $range  AMOUNT only, in dollars; `chunk` is the biggest single transfer
      */
     public function __construct(
         public readonly string $key,
@@ -21,6 +22,7 @@ final class InputSpec
         public readonly bool $required = true,
         public readonly ?array $label = null,
         public readonly ?array $options = null,
+        public readonly ?array $range = null,
     ) {
     }
 
@@ -46,12 +48,22 @@ final class InputSpec
             throw new \InvalidArgumentException("Select input \"{$key}\" has no options.");
         }
 
+        if ($kind === InputKind::AMOUNT) {
+            $range = is_array($data['range'] ?? null) ? $data['range'] : [];
+            foreach (['min', 'max', 'step', 'chunk'] as $bound) {
+                if (!is_numeric($range[$bound] ?? null) || $range[$bound] <= 0) {
+                    throw new \InvalidArgumentException("Amount input \"{$key}\" has no valid {$bound}.");
+                }
+            }
+        }
+
         return new self(
             $key,
             $kind,
             (bool) ($data['required'] ?? true),
             isset($data['label']) && is_array($data['label']) ? $data['label'] : null,
             isset($data['options']) && is_array($data['options']) ? $data['options'] : null,
+            $kind === InputKind::AMOUNT ? $data['range'] : null,
         );
     }
 
@@ -64,6 +76,7 @@ final class InputSpec
             'required' => $this->required,
             'label' => $this->label,
             'options' => $this->options,
+            'range' => $this->range,
         ], fn ($v) => $v !== null);
     }
 

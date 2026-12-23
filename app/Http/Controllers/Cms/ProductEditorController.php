@@ -64,6 +64,7 @@ class ProductEditorController extends Controller
                 ? null
                 : $variation->external_source,
             'cost' => VariationPricing::costOf($variation),
+            'is_amount' => \App\Services\Orders\AmountPricing::spec($variation) !== null,
             'cells' => $this->pricing->cells($variation),
         ]);
 

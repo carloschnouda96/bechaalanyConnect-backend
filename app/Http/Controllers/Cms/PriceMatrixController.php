@@ -82,6 +82,7 @@ class PriceMatrixController extends Controller
                 'source' => $product->external_source ?: ($variation->external_id ? $variation->external_source : null),
                 'is_active' => (int) $variation->is_active && (int) $product->is_active,
                 'cost' => VariationPricing::costOf($variation),
+                'is_amount' => \App\Services\Orders\AmountPricing::spec($variation) !== null,
                 'cells' => $this->pricing->cells($variation),
             ]);
         });

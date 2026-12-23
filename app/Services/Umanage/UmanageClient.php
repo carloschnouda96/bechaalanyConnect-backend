@@ -139,7 +139,7 @@ class UmanageClient
         return $this->get($this->scoped('/sms-products'));
     }
 
-    /** POST /stores/{s}/sms-orders — product_type is 'credit' or 'gift'. */
+    /** POST /stores/{s}/sms-orders — product_type is 'credit', 'gift' or 'validity'. */
     public function createSmsOrder(
         string $productType,
         string $productCode,
@@ -154,6 +154,12 @@ class UmanageClient
             'carrier_type' => $carrierType,
             'app_user_reference' => $reference,
         ], fn ($v) => $v !== null));
+    }
+
+    /** GET /stores/{s}/sms-orders — newest first. */
+    public function smsOrders(int $limit = 50, int $offset = 0): array
+    {
+        return $this->get($this->scoped('/sms-orders'), ['limit' => $limit, 'offset' => $offset]);
     }
 
     /** GET /stores/{s}/sms-orders/{id} */

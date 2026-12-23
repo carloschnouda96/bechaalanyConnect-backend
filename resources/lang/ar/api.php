@@ -33,6 +33,7 @@ return [
         'invalid_lebanese_mobile' => 'أدخل رقم هاتف لبناني محمول صالحًا، مثل 03 123 456 أو 71 123 456.',
         'recipient_invalid' => 'أدخل :label صالحًا.',
         'recipient_field_required' => ':label مطلوب لهذا المنتج.',
+        'invalid_amount' => 'أدخل مبلغًا بين $:min و $:max بمضاعفات $:step.',
     ],
 
     'credits' => [

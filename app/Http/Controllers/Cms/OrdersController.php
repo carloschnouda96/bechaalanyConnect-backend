@@ -52,7 +52,7 @@ class OrdersController extends Controller
                 // INNER JOIN: orders whose variation was deleted drop out entirely.
                 // orders.product_variation_id still has no foreign key.
                 ->join('products_variations', 'orders.product_variation_id', '=', 'products_variations.id')
-                ->selectRaw('COALESCE(SUM(orders.total_price - (COALESCE(products_variations.cost_price,0) * COALESCE(orders.quantity,1))),0) as total_profit')
+                ->selectRaw('COALESCE(SUM(orders.total_price - (CASE WHEN products_variations.external_type = \'sms-credit-custom\' THEN COALESCE(orders.cost_total,0) ELSE COALESCE(products_variations.cost_price,0) * COALESCE(orders.quantity,1) END)),0) as total_profit')
                 ->value('total_profit');
 
             return (float) $profit;

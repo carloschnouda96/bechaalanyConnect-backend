@@ -29,6 +29,8 @@ class SchemaGuard
     /** @var array<int, string> Differences that need a human. */
     private array $unrepairable = [];
 
+    private ?bool $mariaDb = null;
+
     /**
      * @param  string|null  $table  Limit to one table; null repairs everything in the manifest.
      * @return array{applied: array<int,string>, unrepairable: array<int,string>}
@@ -87,13 +89,13 @@ class SchemaGuard
                 continue;
             }
 
-            $wantType = self::comparableType($spec['type']);
+            $wantType = self::comparableType($spec['type'], $this->isMariaDb());
             $wantNull = $spec['null'] ?? true;
             $wantDefault = $spec['default'] ?? null;
 
-            $haveType = self::comparableType($live->COLUMN_TYPE);
+            $haveType = self::comparableType($live->COLUMN_TYPE, $this->isMariaDb());
             $haveNull = $live->IS_NULLABLE === 'YES';
-            $haveDefault = $live->COLUMN_DEFAULT;
+            $haveDefault = self::comparableDefault($live->COLUMN_DEFAULT, $this->isMariaDb());
 
             $matches = $haveType === $wantType
                 && $haveNull === $wantNull
@@ -193,9 +195,32 @@ class SchemaGuard
         return $row !== null;
     }
 
-    /** MySQL 8 reports tinyint(3) as tinyint: the display width is not a difference. */
-    private static function comparableType(string $type): string
+    private function isMariaDb(): bool
     {
-        return preg_replace('/\b(tinyint|smallint|mediumint|int|bigint)\(\d+\)/', '$1', strtolower($type));
+        return $this->mariaDb ??= stripos((string) DB::selectOne('SELECT VERSION() AS v')->v, 'mariadb') !== false;
+    }
+
+    /**
+     * MySQL 8 reports tinyint(3) as tinyint: the display width is not a difference.
+     * MariaDB has no json type, it is an alias it reports as longtext.
+     */
+    public static function comparableType(string $type, bool $mariaDb = false): string
+    {
+        $type = preg_replace('/\b(tinyint|smallint|mediumint|int|bigint)\(\d+\)/', '$1', strtolower($type));
+
+        return $mariaDb && $type === 'json' ? 'longtext' : $type;
+    }
+
+    /**
+     * MariaDB (10.2.7+) reports defaults as SQL expressions: the word NULL for no default, and
+     * strings inside quotes. MySQL reports a real null and the bare string.
+     */
+    public static function comparableDefault(?string $default, bool $mariaDb = false): ?string
+    {
+        if (!$mariaDb || $default === null || strtoupper($default) === 'NULL') {
+            return $mariaDb ? null : $default;
+        }
+
+        return preg_match("/^'(.*)'$/s", $default, $m) ? str_replace("''", "'", $m[1]) : $default;
     }
 }

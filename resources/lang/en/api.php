@@ -37,6 +37,7 @@ return [
         'invalid_lebanese_mobile' => 'Enter a Lebanese mobile number, for example 03 123 456 or 71 123 456.',
         'recipient_invalid' => 'Enter a valid :label.',
         'recipient_field_required' => ':label is required for this product.',
+        'invalid_amount' => 'Enter an amount from $:min to $:max, in steps of $:step.',
     ],
 
     'credits' => [

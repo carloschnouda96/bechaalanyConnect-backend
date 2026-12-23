@@ -213,6 +213,10 @@ return [
         'sms_enabled'     => env('UMANAGE_SMS_ENABLED', true),
         'telecom_enabled' => env('UMANAGE_TELECOM_ENABLED', true),
 
+        // Biggest "type any amount" Alfa / touch credit in USD; 0 = not offered. The store
+        // sells up to $50, sending anything above $3 as several transfers.
+        'sms_custom_max_usd' => (float) env('UMANAGE_SMS_CUSTOM_MAX_USD', 0),
+
         // Per-supplier LBP→USD override; normally left empty so the shared
         // platform rate below (or Fixed Settings) applies.
         'lbp_per_usd' => env('UMANAGE_LBP_PER_USD'),
