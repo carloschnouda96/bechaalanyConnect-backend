@@ -262,6 +262,10 @@ paths:
         `0071123456` or `71123456` are all accepted and stored in international form). Any
         extra input goes in `recipient_fields`, keyed by its `key`.
 
+        A variation with an input of kind `amount` sells any dollar amount (mobile credit).
+        Send it as `recipient_fields: { "amount": "5.5" }` with `quantity` 1; see
+        `amount_prices` on the variation for what it costs.
+
         A missing or malformed input is refused before anything is charged:
         `recipient_user_required`, `recipient_phone_required`, `recipient_field_required`
         (field `key`) or `recipient_invalid` (`field`, `kind`), each with HTTP 422.
@@ -480,10 +484,20 @@ components:
             type: object
             properties:
               key: { type: string, example: recipient_user, description: "`recipient_user`, `recipient_phone_number`, or an extra key sent in `recipient_fields`." }
-              kind: { type: string, enum: [user_id, phone, whatsapp, link, text, number, select] }
+              kind: { type: string, enum: [user_id, phone, whatsapp, link, text, number, select, amount] }
               required: { type: boolean }
               label: { type: object, nullable: true, description: "Optional `{en, ar}` wording." }
               options: { type: array, nullable: true, items: { type: object }, description: "For `select` only: `[{value, label}]`." }
+              range:
+                type: object
+                nullable: true
+                description: "For `amount` only, in dollars: the smallest and largest amount, the step, and `chunk`, the most one transfer carries."
+                properties: { min: { type: number, example: 0.5 }, max: { type: number, example: 50 }, step: { type: number, example: 0.5 }, chunk: { type: number, example: 3 } }
+        amount_prices:
+          type: object
+          additionalProperties: { type: number }
+          example: { "2.5": 3.017, "3": 3.352 }
+          description: "Only on a variation with an `amount` input: your price for each transfer size. An amount above `chunk` costs the sum of its transfers, e.g. $5.50 = $3 + $2.50. Ignore `price` on these variations."
 
     NewOrder:
       type: object

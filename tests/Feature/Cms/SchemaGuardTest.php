@@ -229,4 +229,21 @@ class SchemaGuardTest extends TestCase
             [$table, $index]
         ) !== null;
     }
+
+    /** Production is MariaDB; these are the forms its information_schema uses for matching columns. */
+    public function test_mariadb_wording_is_not_reported_as_drift(): void
+    {
+        $guard = \App\Services\Cms\SchemaGuard::class;
+
+        $this->assertNull($guard::comparableDefault('NULL', true));
+        $this->assertSame('yassen', $guard::comparableDefault("'yassen'", true));
+        $this->assertSame('0.000', $guard::comparableDefault('0.000', true));
+        $this->assertSame($guard::comparableType('longtext', true), $guard::comparableType('json', true));
+
+        // Real differences still show, and MySQL is compared as before.
+        $this->assertNotSame($guard::comparableType('decimal(8,2)', true), $guard::comparableType('decimal(20,8)', true));
+        $this->assertNotSame('yassen', $guard::comparableDefault("'swift'", true));
+        $this->assertNotSame($guard::comparableType('longtext'), $guard::comparableType('json'));
+        $this->assertSame('NULL', $guard::comparableDefault('NULL'));
+    }
 }

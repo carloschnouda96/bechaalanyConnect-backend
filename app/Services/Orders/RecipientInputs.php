@@ -113,6 +113,9 @@ final class RecipientInputs
                 if (($row['kind'] ?? null) === InputKind::PHONE) {
                     $value = PhoneNumber::lebaneseDisplay($value) ?? $value;
                 }
+                if (($row['kind'] ?? null) === InputKind::AMOUNT) {
+                    $value = '$' . $value;
+                }
                 $lines[] = ['label' => (string) $label, 'value' => $value];
             }
 
@@ -127,6 +130,18 @@ final class RecipientInputs
         }
 
         return $lines;
+    }
+
+    /** The amount an order was placed for, in cents, or null when it is not an amount order. */
+    public static function amountCents(?array $snapshot): ?int
+    {
+        foreach ($snapshot ?? [] as $row) {
+            if (($row['kind'] ?? null) === InputKind::AMOUNT) {
+                return AmountPricing::toCents((string) ($row['value'] ?? ''));
+            }
+        }
+
+        return null;
     }
 
     private static function missing(InputSpec $spec): OrderPlacementException
@@ -199,6 +214,21 @@ final class RecipientInputs
                 }
 
                 return $value;
+
+            case InputKind::AMOUNT:
+                $cents = AmountPricing::toCents($value);
+                $min = AmountPricing::rangeCents($spec, 'min');
+                $max = AmountPricing::rangeCents($spec, 'max');
+                $step = AmountPricing::rangeCents($spec, 'step');
+                if ($cents === null || $cents < $min || $cents > $max || $cents % $step !== 0) {
+                    $figures = ['min' => AmountPricing::format($min), 'max' => AmountPricing::format($max), 'step' => AmountPricing::format($step)];
+                    throw new OrderPlacementException('recipient_invalid', __('api.orders.invalid_amount', $figures), 422, [
+                        'field' => $spec->key,
+                        'kind' => $spec->kind,
+                    ] + $figures);
+                }
+
+                return AmountPricing::format($cents);
 
             default: // USER_ID, LINK, TEXT
                 if (mb_strlen($value) > 255 || preg_match('/[\x00-\x1F\x7F]/', $value)) {

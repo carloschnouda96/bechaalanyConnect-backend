@@ -10,4 +10,5 @@ return [
     'text' => 'Details',
     'number' => 'Number',
     'select' => 'Option',
+    'amount' => 'Amount',
 ];

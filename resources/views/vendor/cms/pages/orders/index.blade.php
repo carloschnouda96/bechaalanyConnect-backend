@@ -273,6 +273,10 @@
                                                     href="{{ url(config('hellotree.cms_route_prefix') . '/' . str_replace('_', '-', $field['form_field_additionals_1']) . '/' . $row[$field['name']]) }}">
                                                     {{ strip_tags($row[str_replace('_id', '', $field['name'])][$field['form_field_additionals_2']]) }}
                                                 </a>
+                                                @if ($field['name'] === 'product_variation_id' && ($cents = \App\Services\Orders\RecipientInputs::amountCents($row->recipient_inputs)))
+                                                    {{-- A custom credit amount: the variation name alone does not say how much. --}}
+                                                    <div class="text-muted">Amount: ${{ \App\Services\Orders\AmountPricing::format($cents) }}</div>
+                                                @endif
                                             @endif
                                         @endif
 

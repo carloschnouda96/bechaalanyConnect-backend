@@ -60,7 +60,7 @@ class DashboardMetrics
                     ->leftJoin('products_variations', 'orders.product_variation_id', '=', 'products_variations.id')
                     ->selectRaw('COUNT(*) AS orders_count')
                     ->selectRaw('COALESCE(SUM(orders.total_price), 0) AS revenue')
-                    ->selectRaw('COALESCE(SUM(orders.total_price - (COALESCE(products_variations.cost_price,0) * COALESCE(orders.quantity,1))), 0) AS profit')
+                    ->selectRaw('COALESCE(SUM(orders.total_price - (CASE WHEN products_variations.external_type = \'sms-credit-custom\' THEN COALESCE(orders.cost_total,0) ELSE COALESCE(products_variations.cost_price,0) * COALESCE(orders.quantity,1) END)), 0) AS profit')
                     ->first();
 
                 return [

@@ -634,6 +634,178 @@ class UmanageConnectorTest extends TestCase
         $this->assertInstanceOf(UmanageConnector::class, $registry->get(UmanageConnector::KEY));
     }
 
+    // ------------------------------------------------- custom credit amounts, validity
+
+    /** @param array<int,array{0:float,1:int}>|null $pricing */
+    private function creditFeed(?array $pricing = null): void
+    {
+        $pricing ??= [[0.5, 75000], [1, 110000], [1.5, 170000], [2, 200000], [2.5, 270000], [3, 300000]];
+
+        Http::fake([
+            '*sms-products*' => Http::response(['success' => true, 'has_sms_service' => true, 'credits' => [[
+                'carrier_type' => 'alfa', 'min_amount_usd' => 0.5, 'max_amount_usd' => 50, 'increment_usd' => 0.5,
+                'pricing' => array_map(fn ($p) => ['amount_usd' => $p[0], 'price_lbp' => $p[1]], $pricing),
+            ]], 'gifts' => [], 'validity' => [
+                ['product_code' => '30', 'name' => '30 Days Validity', 'days' => 30, 'carrier_type' => 'touch', 'price_lbp' => 180000],
+                ['product_code' => '60', 'name' => 'Unpriced', 'days' => 60, 'carrier_type' => 'touch', 'price_lbp' => 0],
+            ]], 200),
+            '*' => $this->forbidden(),
+        ]);
+    }
+
+    private function catalogById(): array
+    {
+        return collect($this->connector()->fetchCatalog())->keyBy('externalId')->all();
+    }
+
+    public function test_the_custom_amount_row_is_off_until_a_maximum_is_set(): void
+    {
+        config(['services.umanage.sms_custom_max_usd' => 0]);
+        $this->creditFeed();
+
+        $rows = $this->catalogById();
+        $this->assertArrayNotHasKey('sms-credit:alfa:custom', $rows);
+        $this->assertArrayHasKey('sms-credit:alfa:3', $rows);
+    }
+
+    public function test_the_custom_amount_row_declares_its_range_and_a_phone(): void
+    {
+        config(['services.umanage.sms_custom_max_usd' => 20]);
+        $this->creditFeed();
+
+        $row = $this->catalogById()['sms-credit:alfa:custom'];
+        $this->assertSame('umanage-sms-credit', $row->categoryExternalId);
+        $this->assertSame(3, $row->productTypeId);
+        $this->assertSame(['min' => 1, 'max' => 1], $row->qtyValues);
+        $this->assertSame('amount', $row->inputs[0]['kind']);
+        $this->assertEquals(['min' => 0.5, 'max' => 20, 'step' => 0.5, 'chunk' => 3], $row->inputs[0]['range']);
+        $this->assertSame('recipient_phone_number', $row->inputs[1]['key']);
+    }
+
+    public function test_the_store_maximum_wins_over_ours(): void
+    {
+        config(['services.umanage.sms_custom_max_usd' => 500]);
+        $this->creditFeed();
+
+        $this->assertEquals(50, $this->catalogById()['sms-credit:alfa:custom']->inputs[0]['range']['max']);
+    }
+
+    public function test_no_custom_amount_when_a_transfer_size_has_no_price(): void
+    {
+        config(['services.umanage.sms_custom_max_usd' => 50]);
+        $this->creditFeed([[0.5, 75000], [1, 110000], [2, 200000], [2.5, 270000], [3, 300000]]);
+
+        $this->assertArrayNotHasKey('sms-credit:alfa:custom', $this->catalogById());
+    }
+
+    public function test_touch_validity_is_imported_and_ordered(): void
+    {
+        $this->creditFeed();
+        $rows = $this->catalogById();
+        $this->assertSame('umanage-sms-validity', $rows['sms-validity:touch:30']->categoryExternalId);
+        $this->assertArrayNotHasKey('sms-validity:touch:60', $rows, 'an unpriced row would be free');
+    }
+
+    public function test_a_validity_order_is_sent_as_validity(): void
+    {
+        Http::fake(['*' => Http::response(['success' => true, 'order' => ['order_id' => 9, 'status' => 'pending']], 200)]);
+
+        $result = $this->connector()->placeOrder(
+            $this->order(['recipient_phone_number' => '70123456', 'quantity' => 1]),
+            $this->variation('sms-validity:touch:30')
+        );
+
+        $this->assertSame('sms-validity:9', $result->externalOrderId);
+        Http::assertSent(fn ($r) => $r['product_type'] === 'validity' && $r['product_code'] === '30' && $r['carrier_type'] === 'touch');
+    }
+
+    private function amountOrder(string $amount, array $extra = []): Order
+    {
+        return $this->order($extra + [
+            'recipient_phone_number' => '70123456',
+            'quantity' => 1,
+            'external_order_uuid' => 'uuid-1',
+            'recipient_inputs' => [['key' => 'amount', 'kind' => 'amount', 'label' => ['en' => 'Amount'], 'value' => $amount]],
+        ]);
+    }
+
+    public function test_a_custom_amount_is_sent_as_the_product_code_and_is_never_final_at_once_when_split(): void
+    {
+        Http::fake(['*' => Http::response(['success' => true, 'order' => ['order_id' => 100, 'status' => 'completed']], 200)]);
+
+        $split = $this->connector()->placeOrder($this->amountOrder('5.5'), $this->variation('sms-credit:alfa:custom'));
+        Http::assertSent(fn ($r) => $r['product_code'] === '5.5' && $r['product_type'] === 'credit' && $r['carrier_type'] === 'alfa');
+        $this->assertSame(SupplierOrderResult::PENDING, $split->status);
+
+        $single = $this->connector()->placeOrder($this->amountOrder('3'), $this->variation('sms-credit:alfa:custom'));
+        $this->assertSame(SupplierOrderResult::COMPLETED, $single->status);
+    }
+
+    public function test_a_custom_order_without_an_amount_fails_without_a_purchase(): void
+    {
+        Http::fake();
+        $result = $this->connector()->placeOrder(
+            $this->order(['recipient_phone_number' => '70123456', 'quantity' => 1]),
+            $this->variation('sms-credit:alfa:custom')
+        );
+
+        $this->assertSame(SupplierOrderResult::FAILED, $result->status);
+        Http::assertNothingSent();
+    }
+
+    /** @param array<int,array{0:int,1:string,2:string,3?:array<string,mixed>}> $rows id, amount, status */
+    private function checkSplit(string $amount, array $rows, array $order = []): SupplierOrderResult
+    {
+        Http::fake(['*sms-orders?*' => Http::response(['success' => true, 'orders' => array_map(fn ($r) => ($r[3] ?? []) + [
+            'order_id' => $r[0], 'order_type' => 'sms_credit', 'product_code' => $r[1], 'carrier_type' => 'alfa',
+            'recipient_phone' => '70123456', 'status' => $r[2], 'app_user_reference' => null, 'created_at' => '2026-12-23T10:00:00Z',
+        ], $rows)], 200)]);
+
+        return $this->connector()->checkOrder($this->amountOrder($amount, $order + [
+            'external_order_id' => 'sms-credit:100', 'external_status' => 'pending', 'created_at' => now(),
+        ]));
+    }
+
+    /** @return array<string,array<int,mixed>> */
+    public static function splitProvider(): array
+    {
+        $theirs = ['app_user_reference' => 'someone-else'];
+        $later = ['created_at' => '2026-12-23T10:00:09Z'];
+
+        return [
+            'every transfer done' => ['7', [[102, '1', 'completed'], [101, '3', 'completed'], [100, '3', 'completed']], 'completed', false],
+            'one still running' => ['7', [[102, '1', 'pending'], [101, '3', 'completed'], [100, '3', 'completed']], 'pending', false],
+            'every transfer failed' => ['5.5', [[101, '2.5', 'failed'], [100, '3', 'failed']], 'failed', false],
+            'partly delivered is never refunded' => ['5.5', [[101, '2.5', 'failed'], [100, '3', 'completed']], 'pending', true],
+            'only our row is listed' => ['5.5', [[100, '3', 'completed']], 'pending', true],
+            'not split after all' => ['5.5', [[100, '5.5', 'completed']], 'completed', false],
+            'someone else, same second and number' => ['5.5', [[101, '2.5', 'completed', $theirs], [100, '3', 'completed']], 'pending', true],
+            'our reference, another second' => ['5.5', [
+                [101, '2.5', 'completed', ['app_user_reference' => 'uuid-1'] + $later],
+                [100, '3', 'completed', ['app_user_reference' => 'uuid-1']],
+            ], 'completed', false],
+            'another order for the same number' => ['5.5', [[105, '2.5', 'completed', $later], [100, '3', 'completed']], 'pending', true],
+        ];
+    }
+
+    #[DataProvider('splitProvider')]
+    public function test_a_split_order_is_decided_on_the_sum_of_its_transfers(string $amount, array $rows, string $status, bool $review): void
+    {
+        $result = $this->checkSplit($amount, $rows);
+
+        $this->assertSame($status, $result->status);
+        $this->assertSame($review, !empty($result->raw['umanage_needs_review']));
+    }
+
+    public function test_a_split_order_missing_from_the_list_is_flagged_only_after_an_hour(): void
+    {
+        $rows = [[1, '3', 'completed']];
+        $this->assertArrayNotHasKey('umanage_needs_review', $this->checkSplit('5.5', $rows)->raw);
+        $old = $this->checkSplit('5.5', $rows, ['created_at' => now()->subHours(2)]);
+        $this->assertTrue($old->raw['umanage_needs_review']);
+        $this->assertSame('pending', $old->status);
+    }
+
     // ------------------------------------------------------------------ fixtures
 
     private function order(array $attributes): Order

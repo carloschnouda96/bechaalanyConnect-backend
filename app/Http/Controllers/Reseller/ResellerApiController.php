@@ -9,6 +9,7 @@ use App\Order;
 use App\Product;
 use App\ProductsVariation;
 use App\Services\Catalog\CatalogAudience;
+use App\Services\Orders\AmountPricing;
 use App\Services\Orders\OrderPlacement;
 use App\Services\Orders\RecipientInputs;
 use App\Services\Orders\OrderPlacementException;
@@ -208,7 +209,9 @@ class ResellerApiController extends Controller
             // WhatsApp number, a server). `required_fields` above is unchanged so existing
             // integrations keep sending the same field.
             'inputs' => array_map(fn ($spec) => $spec->toArray(), RecipientInputs::for($variation)),
-        ];
+            // Only on a variation with an `amount` input: the caller's price per single transfer.
+            // `price` above is then the price of the smallest amount.
+        ] + (($prices = AmountPricing::priceTable($variation, CatalogAudience::forUser($user))) ? ['amount_prices' => $prices] : []);
     }
 
     private function imageUrl(Product $product): ?string

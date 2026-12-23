@@ -170,6 +170,20 @@
                                     </td>
                                 </tr>
                             @endif
+                            @if ($row['is_amount'])
+                                {{-- "Type any amount": no price of its own (App\Services\Orders\AmountPricing). --}}
+                                <tr>
+                                    <td></td>
+                                    <td class="pm-name">
+                                        <a href="{{ url($prefix . '/products-variations/' . $row['id'] . '/edit') }}">{{ $row['name'] }}</a>
+                                        @unless ($row['is_active'])
+                                            <span class="badge badge-secondary">inactive</span>
+                                        @endunless
+                                    </td>
+                                    <td colspan="{{ 2 + count($user_types) }}" class="text-muted">Any amount. Its price is the sum of the fixed amounts it is sent as: change those prices instead.</td>
+                                </tr>
+                                @continue
+                            @endif
                             <tr class="pm-row" data-id="{{ $row['id'] }}" data-product="{{ $row['product_id'] }}" data-cost="{{ $row['cost'] ?? '' }}">
                                 <td><input type="checkbox" class="pm-check" value="{{ $row['id'] }}"></td>
                                 <td class="pm-name">
