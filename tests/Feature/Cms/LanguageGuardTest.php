@@ -4,6 +4,7 @@ namespace Tests\Feature\Cms;
 
 use Hellotreedigital\Cms\Models\Admin;
 use Hellotreedigital\Cms\Models\Language;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
@@ -86,5 +87,18 @@ class LanguageGuardTest extends TestCase
     public function test_the_list_still_opens(): void
     {
         $this->asSuperAdmin()->get($this->url())->assertOk();
+    }
+
+    /** `route:cache` keeps a vendor route whose verbs differ from ours, and the first one wins. */
+    public function test_a_route_cache_does_not_bring_a_replaced_vendor_save_back(): void
+    {
+        $routes = app('router')->getRoutes();
+        $cached = (new \Illuminate\Routing\CompiledRouteCollection(...array_values($routes->compile())))
+            ->setRouter(app('router'))->setContainer(app());
+
+        foreach (['languages', 'admins', 'admin-roles'] as $page) {
+            $route = $cached->match(Request::create('/' . config('hellotree.cms_route_prefix') . "/{$page}/1", 'PUT'));
+            $this->assertStringStartsWith('App\\Http\\Controllers\\Cms\\', $route->getActionName(), $page);
+        }
     }
 }

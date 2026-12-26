@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Http\Controllers\OrderController;
 use App\ProductsVariation;
 use App\Services\Cms\VariationPricing;
+use App\Support\CmsRecordVersion;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -67,19 +69,39 @@ class VariationFormController extends Controller
 
     public function update(Request $request, $id)
     {
-        $existing = ProductsVariation::withoutGlobalScope('cms_draft_flag')->findOrFail($id);
         $this->validateQuantityBounds($request);
-        $mode = $this->validatedMode($request, $existing);
 
-        $redirect = $this->cms->update($request, $id, 'products-variations');
+        // The row is held through the vendor save, which writes back every field the form loaded.
+        return DB::transaction(function () use ($request, $id) {
+            $existing = ProductsVariation::withoutGlobalScope('cms_draft_flag')->whereKey($id)->lockForUpdate()->firstOrFail();
 
-        $variation = ProductsVariation::withoutGlobalScope('cms_draft_flag')->find($id);
+            if (CmsRecordVersion::isStale($request->input(CmsRecordVersion::FIELD), $existing)) {
+                throw ValidationException::withMessages([CmsRecordVersion::FIELD => [CmsRecordVersion::MESSAGE]]);
+            }
 
-        if ($variation && $mode !== null) {
-            $this->applyMode($variation, $mode, $request);
-        }
+            // The sync may have moved the cost while the form was open. Left out of the request
+            // the field would be saved empty, so the current cost is put in.
+            $cost = VariationPricing::costOf($existing);
+            if ($cost !== null && filled($existing->external_id) && filled($existing->supplierSource())) {
+                $request->merge(['cost_price' => $existing->getRawOriginal('cost_price') ?? $cost]);
+            }
 
-        return $this->redirectFor($request, $variation, $redirect);
+            if ($request->filled('slug') || filled($existing->slug)) {
+                $request->merge(['slug' => $request->filled('slug') ? mb_substr((string) $request->input('slug'), 0, 191) : $existing->slug]);
+            }
+
+            $mode = $this->validatedMode($request, $existing);
+
+            $redirect = $this->cms->update($request, $id, 'products-variations');
+
+            $variation = ProductsVariation::withoutGlobalScope('cms_draft_flag')->find($id);
+
+            if ($variation && $mode !== null) {
+                $this->applyMode($variation, $mode, $request);
+            }
+
+            return $this->redirectFor($request, $variation, $redirect);
+        });
     }
 
     /**

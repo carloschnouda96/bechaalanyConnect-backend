@@ -5,6 +5,7 @@ namespace App\Exceptions;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use App\Support\BlockedDelete;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
 use Illuminate\Http\Request;
@@ -103,11 +104,11 @@ class Handler extends ExceptionHandler
             // Flashed as `success` on purpose: the vendor's dashboard layout renders
             // Session::get('success') inside the toast and only checks for the
             // presence of `error`, so flashing `error` alone shows an empty box.
-            return back()->with([
+            // Back to the list: the browser does not always say where the click came from, and
+            // back() then landed on the dashboard.
+            return redirect(config('hellotree.cms_route_prefix') . '/' . $request->segment(2))->with([
                 'error' => true,
-                'success' => 'This record cannot be deleted because other records still reference it '
-                    . '(for example an order that uses this product). Deactivate it instead, or remove '
-                    . 'the records that depend on it first.',
+                'success' => BlockedDelete::explain($request, $e),
             ]);
         });
 

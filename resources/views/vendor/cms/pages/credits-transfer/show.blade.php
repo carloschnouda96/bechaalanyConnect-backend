@@ -1,3 +1,6 @@
+@php
+    \App\Support\DeletedCustomer::name([$row]);
+@endphp
 @extends('cms::layouts/dashboard')
 
 @section('breadcrumb')

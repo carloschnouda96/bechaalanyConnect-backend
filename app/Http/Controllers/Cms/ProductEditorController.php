@@ -8,11 +8,14 @@ use App\ProductsVariation;
 use App\Services\Catalog\CatalogVisibility;
 use App\Services\Cms\CatalogCsv;
 use App\Services\Cms\VariationPricing;
+use App\Support\CmsRecordVersion;
+use App\Support\CmsSlug;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * The product page as the one place a product is set up: its own fields (the vendor
@@ -95,6 +98,10 @@ class ProductEditorController extends Controller
      */
     public function store(Request $request)
     {
+        if ($request->filled('slug')) {
+            $request->merge(['slug' => CmsSlug::free('products', (string) $request->input('slug'))]);
+        }
+
         $before = (int) Product::withoutGlobalScope('cms_draft_flag')->max('id');
 
         $redirect = $this->cms->store($request, 'products');
@@ -115,6 +122,24 @@ class ProductEditorController extends Controller
         $request->session()->flash('success', 'Product created. Now add its variations (amounts) below.');
 
         return url(config('hellotree.cms_route_prefix') . '/products/' . $created->id . '/edit#variations');
+    }
+
+    /** The vendor save, refused when the product changed after the form was opened. */
+    public function update(Request $request, $id)
+    {
+        return DB::transaction(function () use ($request, $id) {
+            $product = Product::withoutGlobalScope('cms_draft_flag')->whereKey($id)->lockForUpdate()->firstOrFail();
+
+            if (CmsRecordVersion::isStale($request->input(CmsRecordVersion::FIELD), $product)) {
+                throw ValidationException::withMessages([CmsRecordVersion::FIELD => [CmsRecordVersion::MESSAGE]]);
+            }
+
+            $request->merge(['slug' => $request->filled('slug')
+                ? CmsSlug::free('products', (string) $request->input('slug'), (int) $product->id)
+                : $product->slug]);
+
+            return $this->cms->update($request, $id, 'products');
+        });
     }
 
     /**

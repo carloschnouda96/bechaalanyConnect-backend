@@ -6,6 +6,7 @@ use Hellotreedigital\Cms\Controllers\AdminsController as VendorAdminsController;
 use Hellotreedigital\Cms\Models\Admin;
 use Illuminate\Http\Request;
 use App\Support\AdminHierarchy;
+use App\Support\CmsEmail;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
@@ -34,7 +35,10 @@ class AdminsController extends VendorAdminsController
 
     public function store(Request $request)
     {
-        $request->validate(['password' => ['required', 'confirmed', AdminHierarchy::passwordRule()]]);
+        $request->validate([
+            'email' => CmsEmail::rules($request->input('email')),
+            'password' => ['required', 'confirmed', AdminHierarchy::passwordRule()],
+        ]);
 
         return parent::store($request);
     }
@@ -43,7 +47,10 @@ class AdminsController extends VendorAdminsController
     {
         $this->refuseIfSuperAdmin($id);
         // The vendor checks only that the two fields match, so "a" was a valid staff password.
-        $request->validate(['password' => ['nullable', 'confirmed', AdminHierarchy::passwordRule()]]);
+        $request->validate([
+            'email' => CmsEmail::rules($request->input('email'), Admin::whereKey($id)->value('email')),
+            'password' => ['nullable', 'confirmed', AdminHierarchy::passwordRule()],
+        ]);
 
         return parent::update($request, $id);
     }

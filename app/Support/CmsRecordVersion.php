@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\ProductsVariation;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -14,27 +15,67 @@ use Illuminate\Database\Eloquent\Model;
  *
  * Only the fields a stale write can damage are covered. `updated_at` is deliberately left out:
  * the status poll touches the row every few minutes without changing anything staff decide on.
+ * For the same reason what the hourly supplier sync writes (cost, stock, a price that follows the
+ * cost) and a customer's balance are left out: they would refuse nearly every save.
  */
 final class CmsRecordVersion
 {
     public const FIELD = 'record_version';
 
+    /** Orders and top-ups. */
     private const FIELDS = [
         'statuses_id', 'credits_applied_status', 'users_id', 'amount', 'total_price', 'quantity',
         'product_variation_id', 'recipient_user', 'recipient_phone_number',
         'external_status', 'external_order_id', 'code', 'deleted_at',
     ];
 
+    private const FIELDS_OF = [
+        'products' => ['slug', 'subcategory_id', 'product_type_id', 'is_active', 'manual_subcategory'],
+        'products_variations' => [
+            'slug', 'product_id', 'is_active', 'profit_percentage', 'manual_price', 'manual_product',
+            'unit_amount', 'min_quantity', 'max_quantity',
+        ],
+        'users' => [
+            'username', 'email', 'phone_number', 'email_verified', 'country', 'user_types_id',
+            'business_name', 'business_location', 'api_enabled', 'deleted_at',
+        ],
+    ];
+
+    /** @return string[] */
+    private static function fields(Model $record): array
+    {
+        $fields = self::FIELDS_OF[$record->getTable()] ?? self::FIELDS;
+
+        if ($record instanceof ProductsVariation) {
+            $isSupplier = filled($record->supplierSource());
+            if (!$isSupplier) {
+                $fields[] = 'cost_price';
+            }
+            if (!$isSupplier || $record->manual_price) {
+                $fields[] = 'price';
+            }
+        }
+
+        return $fields;
+    }
+
     public static function of(Model $record): string
     {
         $raw = $record->getAttributes();
         $parts = [];
 
-        foreach (self::FIELDS as $field) {
+        foreach (self::fields($record) as $field) {
             if (array_key_exists($field, $raw)) {
                 $value = $raw[$field];
                 // A decimal reads back as "10.00" and an integer as "1" or 1: compare the text.
                 $parts[$field] = $value === null ? null : (string) $value;
+            }
+        }
+
+        // Names and descriptions, which the form writes back too.
+        if (isset(self::FIELDS_OF[$record->getTable()]) && isset($record->translatedAttributes)) {
+            foreach ($record->translations()->orderBy('locale')->get() as $translation) {
+                $parts[$translation->locale] = $translation->only($record->translatedAttributes);
             }
         }
 

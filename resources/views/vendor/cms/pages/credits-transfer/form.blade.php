@@ -5,6 +5,13 @@
     The receipt is shown above the form, read-only and from the private disk: staff approve here,
     and the vendor's image field can only link the public one (receipt_image is hide_edit).
 --}}
+@php
+    // The customer list leaves deleted accounts out, so theirs showed nobody selected.
+    if (isset($row) && $row->users_id && !$row->users) {
+        \App\Support\DeletedCustomer::name([$row]);
+        $extra_variables['users'] = $extra_variables['users']->concat(array_filter([$row->users]));
+    }
+@endphp
 @extends('cms::pages/cms-page/form')
 
 @section('dashboard-content')

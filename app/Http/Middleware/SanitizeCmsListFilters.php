@@ -2,6 +2,8 @@
 
 namespace App\Http\Middleware;
 
+use App\Http\Controllers\Cms\ListSearchController;
+use App\Support\CmsListSort;
 use Closure;
 use Hellotreedigital\Cms\Models\CmsPage;
 use Illuminate\Database\Eloquent\Builder;
@@ -41,7 +43,7 @@ class SanitizeCmsListFilters
     private const SYSTEM_SORT_COLUMNS = ['id', 'ht_pos', 'created_at', 'updated_at'];
 
     /** The vendor search never looks at these, whatever the page says. */
-    private const UNSEARCHED_FORM_FIELDS = [
+    public const UNSEARCHED_FORM_FIELDS = [
         'password', 'password with confirmation', 'select', 'select multiple', 'checkbox',
         'image', 'multiple images', 'file', 'map coordinates',
     ];
@@ -79,6 +81,11 @@ class SanitizeCmsListFilters
         $admin = Auth::guard('admin')->user();
 
         if (!$request->isMethod('GET') || !is_string($term) || $term === '' || !$admin || $admin->admin_role_id === null) {
+            return static fn () => null;
+        }
+
+        // These have a search of their own, which holds a role to the shown columns too.
+        if (in_array($request->segment(2), ListSearchController::PAGES, true)) {
             return static fn () => null;
         }
 
@@ -192,7 +199,7 @@ class SanitizeCmsListFilters
             return true;
         }
 
-        return isset($fields[$column]) && empty($fields[$column]['hide_index']);
+        return isset($fields[$column]) && empty($fields[$column]['hide_index']) && CmsListSort::offers($fields[$column]);
     }
 
     private function isCmsPath(Request $request): bool

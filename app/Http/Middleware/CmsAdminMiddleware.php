@@ -7,6 +7,7 @@ use Hellotreedigital\Cms\Models\AdminRolePermission;
 use Hellotreedigital\Cms\Models\CmsPage;
 use Hellotreedigital\Cms\Models\CmsLog;
 use Closure;
+use Illuminate\Validation\ValidationException;
 use Route;
 use Auth;
 use View;
@@ -24,6 +25,8 @@ use Str;
  *    that holds rights theirs lacks (App\Support\AdminHierarchy).
  *  - The CMS log is written after the permission check, with the record id from the route.
  *    A body field called id could otherwise name the wrong record.
+ *  - A super admin's changes are logged like everybody else's. The vendor logged role admins only.
+ *    A change that was refused leaves no row.
  */
 class CmsAdminMiddleware
 {
@@ -162,13 +165,6 @@ class CmsAdminMiddleware
 
                 // Check permissions
                 $admin_page_permission = $admin['cms_pages'][$route]['permissions'];
-                $log = fn (string $action, $recordId = null) => CmsLog::create(array_filter([
-                    'admin_id' => $admin['id'],
-                    'cms_page_id' => $admin['cms_pages'][$route]['id'],
-                    'record_id' => $recordId,
-                    'action' => $action,
-                ], fn ($value) => $value !== null));
-
                 // Guarding the record itself, because this check cannot be bypassed by route order.
                 if ($route === 'admins' && isset($request_path_array[1]) && $request_path_array[1] !== 'create') {
                     $targets = array_filter(array_map('intval', explode(',', $request_path_array[1])));
@@ -185,19 +181,10 @@ class CmsAdminMiddleware
 
                 if ($request->isMethod('post')) {
                     if (!$admin_page_permission['add']) abort(403);
-                    if (!(isset($request_path_array[1]) && isset($request_path_array[2]) && $request_path_array[1] == 'edit' && $request_path_array[2] == 'images')) {
-                        $log('created');
-                    }
                 } elseif ($request->isMethod('delete')) {
                     if (!$admin_page_permission['delete']) abort(403);
-                    $log('deleted', $this->recordId($request));
                 } elseif ($request->isMethod('put')) {
                     if (!$admin_page_permission['edit']) abort(403);
-                    if (isset($request_path_array[1]) && $request_path_array[1] == 'order') {
-                        $log('ordered', '');
-                    } elseif (!(isset($request_path_array[1]) && isset($request_path_array[2]) && $request_path_array[1] == 'edit' && $request_path_array[2] == 'images')) {
-                        $log('edited', $this->recordId($request));
-                    }
                 } else {
                     // Get Method
                     if (!isset($request_path_array[1])) { // Index page
@@ -215,7 +202,49 @@ class CmsAdminMiddleware
             }
         }
 
-        return $next($request);
+        // Written before the change, so one that crashes half way still leaves a trace.
+        $entry = $this->log($request, $admin);
+        $response = $next($request);
+
+        if ($entry && $this->wasRefused($response)) {
+            $entry->delete();
+        }
+
+        return $response;
+    }
+
+    /** Nothing was changed: a 4xx, or a form sent back to the page with its messages. */
+    private function wasRefused($response): bool
+    {
+        return $response->isClientError() || ($response->exception ?? null) instanceof ValidationException;
+    }
+
+    /** One row per change: who, which page, which record. Never what was typed. */
+    private function log($request, array $admin): ?CmsLog
+    {
+        [, $route, $second, $third] = array_pad($request->segments(), 4, null);
+        // Pages without a row of their own (an own profile, the sign-out) have nothing to point at.
+        $page = $admin['cms_pages'][$route] ?? null;
+        $isUpload = $second === 'edit' && $third === 'images';
+
+        if (!$page || $isUpload) return null;
+
+        [$action, $recordId] = match (true) {
+            $request->isMethod('post') => ['created', null],
+            $request->isMethod('delete') => ['deleted', $this->recordId($request)],
+            $request->isMethod('put') => $second === 'order' ? ['ordered', ''] : ['edited', $this->recordId($request)],
+            default => [null, null],
+        };
+
+        if (!$action) return null;
+
+        return CmsLog::create(array_filter([
+            'admin_id' => $admin['id'],
+            'cms_page_id' => $page['id'],
+            // A long selection does not fit the column, and the save failed on it.
+            'record_id' => $recordId === null ? null : Str::limit((string) $recordId, 185),
+            'action' => $action,
+        ], fn ($value) => $value !== null));
     }
 
     private function recordId($request)

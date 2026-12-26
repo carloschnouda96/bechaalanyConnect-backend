@@ -49,6 +49,20 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     // vendor route, which this replaces; the page stays custom_page = 0.
     Route::get('/supplier-categories', 'App\Http\Controllers\Cms\SupplierImportsController@index');
 
+    // The vendor list with a search that also finds an order by number or customer and a product by name.
+    foreach (\App\Http\Controllers\Cms\ListSearchController::PAGES as $searchedPage) {
+        Route::get('/' . $searchedPage, 'App\Http\Controllers\Cms\ListSearchController@index')->defaults('route', $searchedPage);
+    }
+
+    // The Order page of every list, as one field (PHP drops inputs after the 1000th).
+    Route::put('/{page}/order/positions', 'App\Http\Controllers\Cms\ListOrderController@update');
+
+    // Vendor saves with the checks a page schema cannot express: taken slugs, email addresses, rates.
+    foreach (['categories', 'subcategories', 'user-types', 'credits-types', 'seo-pages', 'contact-details', 'product-price-variations', 'fixed-settings', 'homepage-settings'] as $checkedPage) {
+        Route::post('/' . $checkedPage, 'App\Http\Controllers\Cms\CheckedPageController@store')->defaults('route', $checkedPage);
+        Route::put('/' . $checkedPage . '/{id}', 'App\Http\Controllers\Cms\CheckedPageController@update')->whereNumber('id')->defaults('route', $checkedPage);
+    }
+
     // Supplier balances, plus a retry for orders that were charged and approved but
     // never reached the supplier. PUT so AdminMiddleware maps it to `edit` rights.
     Route::get('/supplier-health', 'App\Http\Controllers\Cms\SupplierHealthController@index');
@@ -114,6 +128,7 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
      */
     Route::get('/products/{id}/edit', 'App\Http\Controllers\Cms\ProductEditorController@edit')->whereNumber('id');
     Route::post('/products', 'App\Http\Controllers\Cms\ProductEditorController@store');
+    Route::put('/products/{id}', 'App\Http\Controllers\Cms\ProductEditorController@update')->whereNumber('id');
     Route::post('/products/{id}/variations', 'App\Http\Controllers\Cms\ProductEditorController@addVariation')->whereNumber('id');
     Route::put('/products/{id}/prices', 'App\Http\Controllers\Cms\ProductEditorController@prices')->whereNumber('id');
     // Which user types may see this product and each of its variations (CatalogVisibility).
@@ -172,6 +187,7 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
 
     Route::put('/orders/{id}', 'App\Http\Controllers\Cms\OrdersController@update')->whereNumber('id');
     Route::put('/credits-transfer/{id}', 'App\Http\Controllers\Cms\CreditsController@update')->whereNumber('id');
+    Route::post('/users', 'App\Http\Controllers\Cms\UsersController@store');
     Route::put('/users/{id}', 'App\Http\Controllers\Cms\UsersController@update')->whereNumber('id');
 
     // An admin's own second factor (the `profile` segment needs no cms_pages row) and the super-admin page.
@@ -222,15 +238,18 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     Route::get('/languages/create', $locked)->defaults('page', 'languages');
     Route::post('/languages', $locked)->defaults('page', 'languages');
     Route::delete('/languages/{language}', $locked)->defaults('page', 'languages');
-    Route::put('/languages/{language}', 'App\Http\Controllers\Cms\LanguagesController@update');
+    Route::match(['put', 'patch'], '/languages/{language}', 'App\Http\Controllers\Cms\LanguagesController@update');
 
     /* Super admins are hidden from the vendor list but its record actions take any id. */
     Route::get('/admins/{admin}', 'App\Http\Controllers\Cms\AdminsController@show');
     Route::get('/admins/{admin}/edit', 'App\Http\Controllers\Cms\AdminsController@edit');
-    Route::put('/admins/{admin}', 'App\Http\Controllers\Cms\AdminsController@update');
+    // PUT|PATCH like the vendor resource: a route cache keeps a vendor route whose verbs differ. PATCH is refused by the middleware.
+    Route::match(['put', 'patch'], '/admins/{admin}', 'App\Http\Controllers\Cms\AdminsController@update');
     Route::delete('/admins/{admin}', 'App\Http\Controllers\Cms\AdminsController@destroy');
     Route::post('/admins', 'App\Http\Controllers\Cms\AdminsController@store');
     // A role that still has admins is not deleted: the foreign key used to take them with it.
+    Route::post('/admin-roles', 'App\Http\Controllers\Cms\AdminRolesController@store');
+    Route::match(['put', 'patch'], '/admin-roles/{admin_role}', 'App\Http\Controllers\Cms\AdminRolesController@update');
     Route::delete('/admin-roles/{admin_role}', 'App\Http\Controllers\Cms\AdminRolesController@destroy');
     // An admin's own password: the current one is asked for, and it has to be a real password.
     Route::post('/profile/edit', 'App\Http\Controllers\Cms\AdminProfileController@update');
