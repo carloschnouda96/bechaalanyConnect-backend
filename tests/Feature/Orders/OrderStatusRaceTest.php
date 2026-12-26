@@ -91,7 +91,7 @@ class OrderStatusRaceTest extends TestCase
     /** Stands in for Yassen. `$during` runs while the supplier request is open. */
     private function fakeSupplier(string $answer, ?\Closure $during = null): \stdClass
     {
-        $state = (object) ['answer' => $answer, 'during' => $during, 'calls' => 0];
+        $state = (object) ['answer' => $answer, 'during' => $during, 'calls' => 0, 'code' => null];
 
         $this->app->instance(YassenConnector::class, new class($state) implements SupplierConnector {
             public function __construct(private \stdClass $state) {}
@@ -115,7 +115,11 @@ class OrderStatusRaceTest extends TestCase
                     ($this->state->during)($order);
                 }
 
-                return new SupplierOrderResult($id, $this->state->answer);
+                if ($this->state->code !== null) {
+                    $order->code = $this->state->code;
+                }
+
+                return new SupplierOrderResult($id, $this->state->answer, ['state' => 'done']);
             }
         });
 
@@ -160,6 +164,48 @@ class OrderStatusRaceTest extends TestCase
         $this->assertSame('<ul><li>PIN-1</li></ul>', $fresh->getRawOriginal('code'));
         $this->assertEquals(0.0, (float) $user->fresh()->credits_balance, 'a delivered order was refunded');
         $this->assertNotEmpty(array_filter((array) $criticals, fn ($m) => str_contains($m, 'already recorded as delivered')), 'nobody is told the supplier disagrees');
+    }
+
+    // Staff typed a code and the supplier delivers its own in the same moment (VER2-005). The
+    // customer was already given the first one, and the shop has now paid for the second.
+
+    public function test_a_supplier_code_never_replaces_the_one_staff_typed(): void
+    {
+        $order = $this->supplierOrder($this->user(), ['external_order_id' => '77', 'external_status' => 'pending']);
+        $criticals = $this->criticals();
+        $this->fakeSupplier(SupplierOrderResult::COMPLETED, fn (Order $o) => $this->markDelivered($o, 'STAFF-CODE'))->code = '<ul><li>SUPPLIER-CODE</li></ul>';
+
+        app(SupplierOrderFulfillment::class)->refreshStatus($order);
+
+        $fresh = $order->fresh();
+        $this->assertSame('<ul><li>STAFF-CODE</li></ul>', $fresh->getRawOriginal('code'));
+        $this->assertStringContainsString('SUPPLIER-CODE', json_encode($fresh->external_response), 'the code we paid for is lost');
+        $this->assertSame('done', $fresh->external_response['state'] ?? null);
+        $told = array_values(array_filter((array) $criticals, fn ($m) => str_contains($m, 'second code')));
+        $this->assertCount(1, $told, 'nobody is told');
+        $this->assertStringNotContainsString('CODE', $told[0]);
+    }
+
+    public function test_the_same_code_from_both_sides_raises_nothing(): void
+    {
+        $order = $this->supplierOrder($this->user(), ['external_order_id' => '77', 'external_status' => 'pending']);
+        $criticals = $this->criticals();
+        $this->fakeSupplier(SupplierOrderResult::COMPLETED, fn (Order $o) => $this->markDelivered($o, 'PIN-1'))->code = "<ul>\n<li> PIN-1 </li></ul>";
+
+        app(SupplierOrderFulfillment::class)->refreshStatus($order);
+
+        $this->assertSame('<ul><li>PIN-1</li></ul>', $order->fresh()->getRawOriginal('code'));
+        $this->assertCount(0, $criticals);
+    }
+
+    public function test_a_supplier_code_is_kept_when_staff_typed_none(): void
+    {
+        $order = $this->supplierOrder($this->user(), ['external_order_id' => '77', 'external_status' => 'pending']);
+        $this->fakeSupplier(SupplierOrderResult::COMPLETED, fn (Order $o) => $this->markDelivered($o, null))->code = '<ul><li>SUPPLIER-CODE</li></ul>';
+
+        app(SupplierOrderFulfillment::class)->refreshStatus($order);
+
+        $this->assertSame('<ul><li>SUPPLIER-CODE</li></ul>', $order->fresh()->getRawOriginal('code'));
     }
 
     public function test_a_completed_answer_after_staff_rejected_during_the_purchase_is_reported(): void

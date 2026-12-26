@@ -243,6 +243,129 @@ class SupplierCategoryProductMappingTest extends TestCase
             ->assertSee('name="product_id"', false);
     }
 
+    // A refused row stays where it is and on sale (SOLO-009), and keeps following the feed there:
+    // left alone it would go on selling at the cost and stock of the day the mapping was made.
+
+    public function test_a_refused_row_stays_on_sale_and_keeps_following_the_feed(): void
+    {
+        $connector = $this->connector([$this->dto('svc-likes-1', 'Likes', self::LIKES, 'Likes', 1.0)]);
+        $supplierCategory = $this->mapCategory($connector, self::LIKES, null);
+        (new SupplierCatalogSync())->sync($connector);
+        $own = $this->supplierProduct('svc-likes-1');
+        $priceBefore = (float) $this->variations($own)->first()->price;
+
+        $supplierCategory->update(['product_id' => $this->adminProduct('Codes', Product::TYPE_CODE)->id]);
+        $connector->catalog = [$this->dto('svc-likes-1', 'Likes', self::LIKES, 'Likes', 2.0)];
+        $summary = (new SupplierCatalogSync())->sync($connector);
+
+        $variation = $this->variations($own)->first();
+        $this->assertSame([1, 0], [$summary['errors'], $summary['deactivated']], 'still reported, nothing taken off sale');
+        $this->assertSame([Product::SUPPLIER_AVAILABLE, Product::SUPPLIER_AVAILABLE], [$own->fresh()->supplier_status, $variation->supplier_status]);
+        $this->assertEqualsWithDelta(2.0, (float) $variation->cost_price, 0.0001);
+        $this->assertGreaterThan($priceBefore, (float) $variation->price, 'sold at the old price while it costs more');
+
+        $connector->catalog = [$this->dto('svc-likes-1', 'Likes', self::LIKES, 'Likes', 2.0, false)];
+        (new SupplierCatalogSync())->sync($connector);
+        $this->assertSame([Product::SUPPLIER_OUT_OF_STOCK, Product::SUPPLIER_OUT_OF_STOCK], [$own->fresh()->supplier_status, $variation->fresh()->supplier_status]);
+
+        $connector->catalog = [$this->dto('svc-arab-1', 'Other', self::FOLLOWERS_ARAB, 'Other')];
+        (new SupplierCatalogSync())->sync($connector);
+        $this->assertSame([Product::SUPPLIER_WITHDRAWN, Product::SUPPLIER_WITHDRAWN], [$own->fresh()->supplier_status, $variation->fresh()->supplier_status], 'gone from the feed');
+    }
+
+    public function test_an_item_already_taken_off_sale_by_a_refusal_comes_back(): void
+    {
+        $connector = $this->connector($this->catalog());
+        $supplierCategory = $this->mapCategory($connector, self::LIKES, null);
+        (new SupplierCatalogSync())->sync($connector);
+        $own = $this->supplierProduct('svc-likes-1');
+        $own->update(['supplier_status' => Product::SUPPLIER_WITHDRAWN]);
+        ProductsVariation::where('product_id', $own->id)->update(['supplier_status' => Product::SUPPLIER_WITHDRAWN]);
+
+        $supplierCategory->update(['product_id' => $this->adminProduct('Codes', Product::TYPE_CODE)->id]);
+        (new SupplierCatalogSync())->sync($connector);
+
+        $this->assertSame(Product::SUPPLIER_AVAILABLE, $own->fresh()->supplier_status);
+        $this->assertSame(Product::SUPPLIER_AVAILABLE, $this->variations($own)->first()->supplier_status);
+    }
+
+    public function test_only_the_refused_rows_of_a_mixed_category_stay_behind(): void
+    {
+        $connector = $this->connector([
+            $this->dto('svc-1', 'Likes', self::LIKES, 'Mixed'),
+            $this->dto('svc-2', 'Player', self::LIKES, 'Mixed', 1.0, true, Product::TYPE_USER_ID),
+        ]);
+        $supplierCategory = $this->mapCategory($connector, self::LIKES, null);
+        (new SupplierCatalogSync())->sync($connector);
+
+        $target = $this->adminProduct('Likes');
+        $supplierCategory->update(['product_id' => $target->id]);
+        (new SupplierCatalogSync())->sync($connector);
+
+        $this->assertSame(['svc-1'], $this->variations($target)->pluck('external_id')->all());
+        $this->assertSame(Product::SUPPLIER_WITHDRAWN, $this->supplierProduct('svc-1')->supplier_status);
+        $this->assertSame(Product::SUPPLIER_AVAILABLE, $this->supplierProduct('svc-2')->supplier_status);
+        $this->assertCount(1, $this->variations($this->supplierProduct('svc-2')));
+    }
+
+    public function test_refused_rows_of_a_formerly_grouped_category_stay_on_sale_in_their_group(): void
+    {
+        $connector = $this->connector($this->catalog());
+        $supplierCategory = $this->mapCategory($connector, self::FOLLOWERS_ARAB, null);
+        $supplierCategory->update(['group_as_single_product' => true]);
+        (new SupplierCatalogSync())->sync($connector);
+        $grouped = $this->supplierProduct(SupplierCatalogSync::groupExternalId($supplierCategory));
+
+        $supplierCategory->update(['product_id' => $this->adminProduct('Codes', Product::TYPE_CODE)->id]);
+        (new SupplierCatalogSync())->sync($connector);
+        $this->assertSame(Product::SUPPLIER_AVAILABLE, $grouped->fresh()->supplier_status);
+        $this->assertSame([Product::SUPPLIER_AVAILABLE, Product::SUPPLIER_AVAILABLE], $this->variations($grouped)->pluck('supplier_status')->all());
+
+        // One size the supplier no longer lists goes alone, as in any grouped category.
+        $connector->catalog = array_values(array_filter($this->catalog(), fn ($dto) => $dto->externalId !== 'svc-arab-2'));
+        (new SupplierCatalogSync())->sync($connector);
+        $this->assertSame(Product::SUPPLIER_AVAILABLE, $grouped->fresh()->supplier_status);
+        $this->assertSame([Product::SUPPLIER_AVAILABLE, Product::SUPPLIER_WITHDRAWN], $this->variations($grouped)->pluck('supplier_status')->all());
+    }
+
+    /** A grouped category whose Product field points at its own grouped product: its prices froze, and it could be withdrawn. */
+    public function test_a_category_mapped_to_its_own_grouped_product_keeps_syncing(): void
+    {
+        $connector = $this->connector([$this->dto('svc-likes-1', 'Likes', self::LIKES, 'Likes', 1.0)]);
+        $supplierCategory = $this->mapCategory($connector, self::LIKES, null);
+        $supplierCategory->update(['group_as_single_product' => true]);
+        (new SupplierCatalogSync())->sync($connector);
+        $grouped = $this->supplierProduct(SupplierCatalogSync::groupExternalId($supplierCategory));
+        $variation = $this->variations($grouped)->first();
+
+        $supplierCategory->update(['product_id' => $grouped->id]);
+        Product::withoutGlobalScopes()->where('id', $grouped->id)->update(['supplier_status' => Product::SUPPLIER_WITHDRAWN]);
+        $variation->update(['supplier_status' => Product::SUPPLIER_WITHDRAWN]);
+        $connector->catalog = [$this->dto('svc-likes-1', 'Likes', self::LIKES, 'Likes', 2.0)];
+        $summary = (new SupplierCatalogSync())->sync($connector);
+
+        $this->assertSame([1, 0], [$summary['errors'], $summary['deactivated']], 'the wrong mapping is still reported');
+        $this->assertSame([Product::SUPPLIER_AVAILABLE, Product::SUPPLIER_AVAILABLE], [$grouped->fresh()->supplier_status, $variation->fresh()->supplier_status]);
+        $this->assertEqualsWithDelta(2.0, (float) $variation->fresh()->cost_price, 0.0001);
+        $this->assertGreaterThan((float) $variation->price, (float) $variation->fresh()->price);
+    }
+
+    /** A user-type % re-prices on every new cost. At a cost of 0 the row must go out of stock, not fail (CMS-021). */
+    public function test_a_cost_that_drops_to_zero_still_syncs_a_row_with_a_user_type_percent(): void
+    {
+        $connector = $this->connector([$this->dto('svc-likes-1', 'Likes', self::LIKES, 'Likes', 1.0)]);
+        $this->mapCategory($connector, self::LIKES, null);
+        (new SupplierCatalogSync())->sync($connector);
+        $variation = $this->variations($this->supplierProduct('svc-likes-1'))->first();
+        \App\ProductPriceVariation::create(['products_variations_id' => $variation->id, 'user_types_id' => \App\UserType::create(['slug' => 'tier-' . uniqid()])->id, 'profit_percentage' => 10]);
+
+        $connector->catalog = [$this->dto('svc-likes-1', 'Likes', self::LIKES, 'Likes', 0.0)];
+        $summary = (new SupplierCatalogSync())->sync($connector);
+
+        $this->assertSame(0, $summary['errors']);
+        $this->assertSame(Product::SUPPLIER_OUT_OF_STOCK, $variation->fresh()->supplier_status);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** @return SupplierProduct[] */
@@ -256,7 +379,7 @@ class SupplierCategoryProductMappingTest extends TestCase
         ];
     }
 
-    private function dto(string $id, string $name, string $category, string $categoryName): SupplierProduct
+    private function dto(string $id, string $name, string $category, string $categoryName, float $cost = 0.0021, bool $available = true, int $type = Product::TYPE_SOCIAL): SupplierProduct
     {
         return new SupplierProduct(
             externalId: $id,
@@ -264,9 +387,9 @@ class SupplierCategoryProductMappingTest extends TestCase
             categoryExternalId: $category,
             categoryName: $categoryName,
             categoryImage: null,
-            unitCost: 0.0021,
-            available: true,
-            productTypeId: Product::TYPE_SOCIAL,
+            unitCost: $cost,
+            available: $available,
+            productTypeId: $type,
             qtyValues: ['min' => 100, 'max' => 10000],
             externalType: 'Default',
         );
@@ -309,6 +432,11 @@ class SupplierCategoryProductMappingTest extends TestCase
         $supplierCategory->save();
 
         return $supplierCategory;
+    }
+
+    private function supplierProduct(string $externalId): Product
+    {
+        return Product::withoutGlobalScope('cms_draft_flag')->where('external_source', self::SOURCE)->where('external_id', $externalId)->firstOrFail();
     }
 
     private function variations(Product $product)

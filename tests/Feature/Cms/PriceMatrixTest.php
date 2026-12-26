@@ -414,4 +414,31 @@ class PriceMatrixTest extends TestCase
         $this->assertNull($row->profit_percentage);
     }
 
+    public function test_a_typed_price_far_above_cost_is_kept_as_a_fixed_price(): void
+    {
+        $variation = $this->variation(1.00);
+
+        $this->putChanges([['variation_id' => $variation->id, 'column' => 'public', 'mode' => 'price', 'value' => 201]])->assertSessionHasNoErrors();
+
+        $fresh = $variation->fresh();
+        $this->assertSame([201.0, null, true], [(float) $fresh->price, $fresh->profit_percentage, (bool) $fresh->manual_price]);
+    }
+
+    // --- A user-type price is above 0 (CMS-021) ---------------------------------------
+
+    public function test_the_matrix_skips_a_user_type_price_of_nothing_and_saves_the_rest(): void
+    {
+        $variation = $this->variation();
+        [$zero, $free, $good] = [$this->userType(), $this->userType(), $this->userType()];
+
+        $this->putChanges([
+            ['variation_id' => $variation->id, 'column' => (string) $zero->id, 'mode' => 'fixed', 'value' => 0],
+            ['variation_id' => $variation->id, 'column' => (string) $free->id, 'mode' => 'percent', 'value' => -100],
+            ['variation_id' => $variation->id, 'column' => (string) $good->id, 'mode' => 'fixed', 'value' => 4],
+        ])->assertSessionHasNoErrors()->assertSessionHas('price_matrix_skipped', fn ($skipped) => count($skipped) === 2 && str_contains($skipped[0], $variation->slug));
+
+        $this->assertNull($this->tierRow($variation, $zero));
+        $this->assertNull($this->tierRow($variation, $free));
+        $this->assertEquals(4.0, (float) $this->tierRow($variation, $good)->price);
+    }
 }

@@ -206,8 +206,9 @@ class SupplierOrderFulfillment
         $code = $order->isDirty('code') ? $order->getAttributes()['code'] : null;
 
         $flagged = null;
+        $secondCode = false;
 
-        $previous = DB::transaction(function () use ($order, $result, $placing, $code, &$flagged) {
+        $previous = DB::transaction(function () use ($order, $result, $placing, $code, &$flagged, &$secondCode) {
             $locked = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->lockForUpdate()->first();
             if (!$locked) {
                 return $order->getOriginal('external_status');
@@ -251,12 +252,21 @@ class SupplierOrderFulfillment
                     $flagged = (string) $raw[SupplierOrderResult::NEEDS_REVIEW];
                 }
 
+                // Already delivered with a code: that is the one the customer was given. Staff can
+                // have typed it while this answer was on its way.
+                $stored = $locked->getRawOriginal('code');
+                $keepsCode = $code !== null && $previous === SupplierOrderResult::COMPLETED && filled($stored);
+                if ($keepsCode && self::codeText($code) !== self::codeText($stored)) {
+                    $raw = [SupplierOrderResult::UNUSED_CODE => $code] + $raw;
+                    $secondCode = true;
+                }
+
                 if ($placing) {
                     $locked->external_order_id = $result->externalOrderId ?: null;
                 }
                 $locked->external_status = $status;
                 $locked->external_response = $raw;
-                if ($code !== null) {
+                if ($code !== null && !$keepsCode) {
                     $locked->code = $code;
                 }
                 $locked->save();
@@ -276,7 +286,24 @@ class SupplierOrderFulfillment
             ]);
         }
 
+        if ($secondCode) {
+            Log::critical('Supplier delivered a second code for an order that already had one: the customer keeps the first, and the shop paid for both', [
+                'order_id' => $order->id,
+                'source' => $order->external_source,
+                'external_order_id' => $order->external_order_id,
+                'kept_in' => 'orders.external_response.' . SupplierOrderResult::UNUSED_CODE,
+            ]);
+        }
+
         return $previous;
+    }
+
+    /** The text of a stored code, so the same code in other markup is not taken for a second one. */
+    private static function codeText(string $html): string
+    {
+        $text = html_entity_decode(strip_tags(str_ireplace('</li>', ' </li>', $html)));
+
+        return trim((string) preg_replace('/\s+/u', ' ', $text));
     }
 
     /** Whether the order is for a product whose delivery is a code the customer reads. */

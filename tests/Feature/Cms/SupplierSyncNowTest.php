@@ -112,4 +112,44 @@ class SupplierSyncNowTest extends TestCase
             ->assertSee('How importing works')
             ->assertSee('Sync swift now');
     }
+
+    // --- The colour matches what happened (SOLO-005) ----------------------------------
+
+    public function test_a_skipped_run_is_a_warning_not_a_finished_sync(): void
+    {
+        $this->enableSwift();
+        Http::fake();
+        // What an earlier run left behind says nothing about this one.
+        Cache::put('supplier-sync:last:swift', ['at' => now()->toDateTimeString(), 'ok' => true, 'failure' => null, 'summary' => ['errors' => 3], 'issues' => [], 'issue_count' => 3], 60);
+        $lock = Cache::lock(SyncSupplierCatalogCommand::lockName('swift'), 60);
+        $this->assertTrue($lock->get());
+
+        try {
+            $this->actingAs($this->admin(), 'admin')
+                ->from('/' . config('hellotree.cms_route_prefix') . '/supplier-health')
+                ->followingRedirects()
+                ->put($this->url('swift'))
+                ->assertOk()
+                ->assertSee('Swift sync is already running, so nothing was synced now.')
+                ->assertSee('bc-toast-warning', false)
+                ->assertSee('alert alert-warning', false)
+                ->assertDontSee('sync finished')
+                ->assertDontSee('some rows were not imported');
+        } finally {
+            $lock->release();
+            Cache::forget('supplier-sync:last:swift');
+        }
+    }
+
+    public function test_a_failed_run_is_an_error(): void
+    {
+        $this->enableSwift();
+        Artisan::shouldReceive('call')->once()->with('swift:sync')->andReturn(1);
+        Artisan::shouldReceive('output')->once()->andReturn('Sync failed: no answer');
+
+        $this->actingAs($this->admin(), 'admin')
+            ->put($this->url('swift'))
+            ->assertSessionMissing('success')
+            ->assertSessionHas('error', 'Swift sync failed — see the details below.');
+    }
 }

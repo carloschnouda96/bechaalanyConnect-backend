@@ -131,7 +131,8 @@ use Illuminate\Support\Str;
  * (`products_variations.external_source`) — that is what
  * SupplierOrderFulfillment resolves the connector from. A target that belongs to
  * a supplier, or whose product type differs from the row's (the type decides
- * which recipient field the storefront collects), is refused and logged.
+ * which recipient field the storefront collects), is refused and logged. A refused
+ * row that was already on sale stays where it is and keeps syncing there.
  */
 class SupplierCatalogSync
 {
@@ -167,6 +168,14 @@ class SupplierCatalogSync
      * @var array<int,Product>
      */
     private array $groupProducts = [];
+
+    /**
+     * external_id of this supplier's own products that hold a row refused in this run. Such a
+     * row was not moved, so its product is neither retired nor left at an old price.
+     *
+     * @var string[]
+     */
+    private array $keptParents = [];
 
     /**
      * What the last sync() refused or could not import, one entry per row, so the admin
@@ -223,6 +232,7 @@ class SupplierCatalogSync
     {
         $source = $connector->key();
         $this->groupProducts = [];
+        $this->keptParents = [];
         $this->issues = [];
         $this->issuesDropped = 0;
         $summary = [
@@ -290,6 +300,14 @@ class SupplierCatalogSync
                     'code' => $e instanceof SupplierRowRefused ? $e->reason() : null,
                     'error' => $e->getMessage(),
                 ]);
+
+                // A grouped product created for this row was rolled back with it: the next
+                // row must not attach to the copy still in memory.
+                unset($this->groupProducts[$supplierCategory->id]);
+
+                if ($e instanceof SupplierRowRefused) {
+                    $this->syncRefusedRowInPlace($dto, $source);
+                }
             }
         }
 
@@ -309,6 +327,44 @@ class SupplierCatalogSync
         $summary['deactivated'] += $this->reconcileMappedVariations($products, $enabled, $source, $scopes);
 
         return $summary;
+    }
+
+    /**
+     * A refused row stays under the product it already had, and on sale there. Its cost, price
+     * and stock must still follow the feed, or it would sell at the figures of the day the
+     * mapping was made. A row under an admin's product is not touched here
+     * (reconcileMappedVariations keeps it), and a row never imported has nothing to keep.
+     */
+    private function syncRefusedRowInPlace(SupplierProduct $dto, string $source): void
+    {
+        $variation = $this->findVariation($dto->externalId, $source);
+        $product = $variation
+            ? Product::withoutGlobalScope('cms_draft_flag')->find($variation->product_id)
+            : null;
+
+        if (!$product || $product->external_source !== $source) {
+            return;
+        }
+
+        $this->keptParents[] = (string) $product->external_id;
+
+        try {
+            DB::transaction(function () use ($product, $dto, $source, $variation) {
+                $this->upsertVariation($product, $dto, $source, $variation);
+
+                // A grouped product's status follows its variations (reconcileGroupedCategories).
+                if ((string) $product->external_id === (string) $dto->externalId) {
+                    $product->supplier_status = $dto->available ? Product::SUPPLIER_AVAILABLE : Product::SUPPLIER_OUT_OF_STOCK;
+                    Product::applyingSystemPlacement(fn () => $product->save());
+                }
+            });
+        } catch (\Throwable $e) {
+            Log::error('A refused supplier row could not be kept up to date where it is', [
+                'source' => $source,
+                'external_id' => $dto->externalId,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
@@ -956,6 +1012,9 @@ class SupplierCatalogSync
             }
         }
 
+        // Products whose rows a mapping refused: nothing was moved, so nothing retires.
+        $keepExternalIds = array_values(array_unique([...$keepExternalIds, ...$this->keptParents]));
+
         // The connector assembles its catalog from several endpoints and reached
         // none of them this run — it can't vouch for anything, so touch nothing.
         if ($scopes === []) {
@@ -1021,8 +1080,10 @@ class SupplierCatalogSync
         $count = 0;
 
         foreach ($enabled as $supplierCategory) {
-            // Mapping wins over grouping (see upsertProduct()).
-            if (!$supplierCategory->group_as_single_product || $supplierCategory->product_id) {
+            // Mapping wins over grouping (see upsertProduct()), unless it refused rows that
+            // are therefore still in the grouped product.
+            $holdsRefusedRows = in_array(self::groupExternalId($supplierCategory), $this->keptParents, true);
+            if (!$holdsRefusedRows && (!$supplierCategory->group_as_single_product || $supplierCategory->product_id)) {
                 continue;
             }
 

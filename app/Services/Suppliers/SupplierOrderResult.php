@@ -24,6 +24,9 @@ class SupplierOrderResult
      */
     public const NEEDS_REVIEW = 'needs_review';
 
+    /** Key in `raw` for a code the supplier delivered after the order already had another one. */
+    public const UNUSED_CODE = 'unused_code';
+
     /** NEEDS_REVIEW plus the per-connector flags that came before it. */
     public const REVIEW_KEYS = [
         self::NEEDS_REVIEW,

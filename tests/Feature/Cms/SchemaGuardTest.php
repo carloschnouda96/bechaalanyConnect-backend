@@ -273,4 +273,16 @@ class SchemaGuardTest extends TestCase
         $this->assertNotSame($guard::comparableType('longtext'), $guard::comparableType('json'));
         $this->assertSame('NULL', $guard::comparableDefault('NULL'));
     }
+
+    /** The poll runs every 5 minutes for each supplier; without this index it reads every order ever placed (CR-010). */
+    public function test_the_supplier_poll_has_an_index_and_the_guard_keeps_it(): void
+    {
+        $index = 'orders_external_source_status_index';
+        $this->assertTrue($this->indexExists('orders', $index));
+
+        $plan = DB::select("EXPLAIN SELECT * FROM orders WHERE external_source = 'yassen' AND external_status = 'pending'");
+        $this->assertStringContainsString($index, (string) $plan[0]->possible_keys);
+
+        $this->assertArrayHasKey($index, \App\Services\Cms\SchemaManifest::tables()['orders']['indexes']);
+    }
 }

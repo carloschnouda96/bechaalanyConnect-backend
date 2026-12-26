@@ -20,6 +20,10 @@ class SupplierSlugPrivacyTest extends TestCase
     private function legacyVariation(string $externalId): ProductsVariation
     {
         $variation = $this->createVariation(10);
+        $word = Str::lower(Str::random(6));
+        // As the sync leaves them: the slug was made from the name.
+        $variation->translateOrNew('en')->name = 'Netflix 1 Month';
+        $variation->product->translateOrNew('en')->name = 'Netflix ' . $word;
         $variation->forceFill([
             'external_source' => 'swift',
             'external_id' => $externalId,
@@ -28,7 +32,7 @@ class SupplierSlugPrivacyTest extends TestCase
         $variation->product->forceFill([
             'external_source' => 'swift',
             'external_id' => $externalId,
-            'slug' => 'netflix-' . Str::lower(Str::random(6)) . '-' . $externalId,
+            'slug' => 'netflix-' . $word . '-' . $externalId,
         ])->save();
 
         return $variation->fresh();
@@ -83,5 +87,19 @@ class SupplierSlugPrivacyTest extends TestCase
 
         $this->assertStringNotContainsString($id, $sub->fresh()->slug);
         $this->assertStringNotContainsString($id, $cat->fresh()->slug);
+    }
+
+    /** "pubg-60" can be the 60 UC page staff named by hand, with supplier id 60 by chance (BE-014). */
+    public function test_a_slug_staff_chose_that_ends_in_the_id_is_listed_and_left_alone(): void
+    {
+        $variation = $this->legacyVariation('60');
+        $variation->product->forceFill(['slug' => 'pubg-60'])->save();
+
+        Artisan::call('suppliers:reslug');
+        $out = Artisan::output();
+
+        $this->assertSame('pubg-60', $variation->product->fresh()->slug);
+        $this->assertStringContainsString("Check by hand: Product #{$variation->product_id}: pubg-60", $out);
+        $this->assertStringContainsString('Changed 1 slug(s).', $out, 'only the variation');
     }
 }

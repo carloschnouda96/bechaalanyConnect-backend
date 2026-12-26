@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Cms;
 
 use App\BycelPurchase;
+use App\Console\Commands\SyncSupplierCatalogCommand;
 use App\Http\Controllers\Controller;
 use App\Jobs\FulfillSupplierOrderJob;
 use App\Order;
@@ -310,13 +311,26 @@ class SupplierHealthController extends Controller
 
         Log::info('Supplier sync started from the CMS', ['supplier' => $key, 'exit_code' => $exitCode]);
 
-        // Finished, but some rows were refused: shown amber with the reasons, not green.
+        // Another run holds the lock (a colleague, or the hourly cron): nothing was synced.
+        $name = ucfirst($key);
+        $skipped = $exitCode === 0 && str_starts_with($output, $name . ' ' . SyncSupplierCatalogCommand::ALREADY_RUNNING);
+
+        // Finished, but some rows were refused: shown amber with the reasons, not green. After
+        // a skipped run the stored result is that of an earlier one.
         $last = Cache::get('supplier-sync:last:' . $key);
-        $warn = $exitCode === 0 && is_array($last) && (($last['issue_count'] ?? 0) > 0 || ($last['summary']['errors'] ?? 0) > 0);
+        $warn = !$skipped && $exitCode === 0 && is_array($last) && (($last['issue_count'] ?? 0) > 0 || ($last['summary']['errors'] ?? 0) > 0);
+
+        [$colour, $message] = match (true) {
+            $exitCode !== 0 => ['error', "{$name} sync failed — see the details below."],
+            $skipped => ['warning', "{$name} sync is already running, so nothing was synced now."],
+            $warn => ['warning', "{$name} sync finished, but some rows were not imported."],
+            default => ['success', "{$name} sync finished."],
+        };
 
         return back()
-            ->with('success', $exitCode === 0 ? ucfirst($key) . ' sync finished.' : ucfirst($key) . ' sync failed — see the details below.')
-            ->with('supplier_sync_output', ['key' => $key, 'ok' => $exitCode === 0, 'warn' => $warn, 'text' => $output]);
+            ->with($colour, $message)
+            ->with('supplier_sync_output', ['key' => $key, 'ok' => $exitCode === 0, 'warn' => $warn, 'text' => $output]
+                + ($skipped ? ['skipped' => true] : []));
     }
 
     public function retry(Request $request, $id)

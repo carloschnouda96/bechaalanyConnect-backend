@@ -372,4 +372,17 @@ class ResellerApiTest extends TestCase
         $this->deleteJson('/api/user/api-keys/' . $keys[0]['id'])->assertOk();
         $this->assertCount(0, $this->getJson('/api/user/api-keys')->json('keys'));
     }
+
+    public function test_a_user_id_in_arabic_digits_is_stored_in_plain_digits(): void
+    {
+        Queue::fake();
+        $user = $this->reseller();
+        $variation = $this->createVariation(5.00, \App\Product::TYPE_USER_ID);
+
+        $this->api($this->keyFor($user))->postJson('/api/v1/orders', [
+            'variation_id' => $variation->id, 'quantity' => 1, 'client_order_id' => 'ar-' . uniqid(), 'recipient_user' => '١٢٣٤٥',
+        ])->assertCreated();
+
+        $this->assertSame('12345', Order::where('users_id', $user->id)->firstOrFail()->recipient_user);
+    }
 }

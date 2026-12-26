@@ -397,6 +397,27 @@ class SupplierCatalogSyncGroupingTest extends TestCase
         $this->assertSame(3, $this->variations($product)->where('supplier_status', Product::SUPPLIER_AVAILABLE)->count());
     }
 
+    /** The product made for the bad row is rolled back with it, so the next row must not attach to it (CR-004). */
+    public function test_a_bad_first_row_of_a_new_grouped_category_costs_only_itself(): void
+    {
+        // More digits than external_price can hold.
+        $connector = $this->connector([$this->dto('bad', 'Bad', 1e13), $this->dto('11', '11 GB', 10.0), $this->dto('45', '45 GB', 20.0)]);
+        $supplierCategory = $this->enableCategory($connector, true);
+
+        foreach (['first run' => 2, 'second run' => 0] as $run => $created) {
+            $sync = new SupplierCatalogSync();
+            $summary = $sync->sync($connector);
+
+            $this->assertSame([$created, 1], [$summary['created'], $summary['errors']], $run . ': ' . json_encode($sync->issues()));
+            $this->assertSame(['quota:bad'], array_column($sync->issues(), 'external_id'));
+            $this->assertSame(['quota:11', 'quota:45'], $this->allVariations()->pluck('external_id')->sort()->values()->all());
+        }
+
+        $this->assertCount(1, $this->products());
+        $this->assertNotNull($supplierCategory->fresh()->category_id);
+        $this->assertDatabaseHas('subcategories', ['id' => $this->products()->first()->subcategory_id]);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** A row of another, not imported, category: the feed is alive but lists no quota. */

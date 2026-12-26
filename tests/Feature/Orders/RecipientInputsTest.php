@@ -170,4 +170,28 @@ class RecipientInputsTest extends TestCase
 
         $this->assertSame([['key' => 'recipient_user', 'kind' => 'whatsapp', 'required' => true]], $inputs);
     }
+
+    /** The number a customer reads on their screen is the one the supplier must receive (SF-006). */
+    public function test_a_user_id_typed_in_arabic_or_persian_digits_is_stored_in_plain_digits(): void
+    {
+        foreach (['١٢٣٤٥٦٧٨٩' => '123456789', '۵۵۵۱۲۳۴' => '5551234', 'Player_٧ أحمد' => 'Player_7 أحمد'] as $typed => $stored) {
+            $user = $this->buyer();
+            $this->order($user, $this->createVariation(2.00, Product::TYPE_USER_ID), ['recipient_user' => $typed])->assertCreated();
+
+            $order = Order::where('users_id', $user->id)->firstOrFail();
+            $this->assertSame($stored, $order->recipient_user);
+            $this->assertSame($stored, $order->recipient_inputs[0]['value']);
+        }
+    }
+
+    public function test_a_link_keeps_the_digits_as_typed(): void
+    {
+        $user = $this->buyer();
+        $link = 'https://example.test/صفحة-١٢';
+        $variation = $this->createVariation(2.00, Product::TYPE_SOCIAL);
+
+        $this->order($user, $variation, ['recipient_user' => $link])->assertCreated();
+
+        $this->assertSame($link, Order::where('users_id', $user->id)->firstOrFail()->recipient_user);
+    }
 }

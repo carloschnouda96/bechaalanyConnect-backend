@@ -131,6 +131,8 @@ class SchemaManifest
                 'indexes' => [
                     // Period scans for the sales report (the (users_id, created_at) index cannot serve an all-customer range).
                     'orders_created_at_index' => ['columns' => ['created_at'], 'unique' => false],
+                    // The status poll (every 5 minutes, per supplier) and the Supplier health counts.
+                    'orders_external_source_status_index' => ['columns' => ['external_source', 'external_status'], 'unique' => false],
                     // The fulfillment re-entry guard. Losing this unique constraint
                     // would allow a retried job to place a duplicate supplier order.
                     'orders_external_order_uuid_unique' => ['columns' => ['external_order_uuid'], 'unique' => true],

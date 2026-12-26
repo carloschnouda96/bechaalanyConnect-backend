@@ -118,4 +118,35 @@ class UserTypePricingTest extends TestCase
         $this->assertSame($type->id, (int) $fresh['price_variations'][0]['user_types_id']);
         $this->assertEquals(4.00, (float) $fresh['price_variations'][0]['price']);
     }
+
+    public static function pricesOfNothing(): array
+    {
+        return [
+            'a negative price' => [['price' => -5]],
+            'a price of 0' => [['price' => 0]],
+            'a price that rounds to 0' => [['price' => 0.0004]],
+            'a profit of -100' => [['price' => 0, 'profit_percentage' => -100]],
+            'a profit of -500' => [['price' => 0, 'profit_percentage' => -500]],
+        ];
+    }
+
+    /** The Product Price Variations page checks only that these are numbers (CMS-021). */
+    #[\PHPUnit\Framework\Attributes\DataProvider('pricesOfNothing')]
+    public function test_a_user_type_price_of_nothing_is_refused(array $cells): void
+    {
+        $variation = $this->createVariation(10.00);
+        $type = $this->userType();
+        $key = ['products_variations_id' => $variation->id, 'user_types_id' => $type->id];
+
+        $admin = new \Hellotreedigital\Cms\Models\Admin();
+        $admin->forceFill(['name' => 'Tier', 'email' => 'tier_' . uniqid() . '@example.test', 'password' => bcrypt('secret-Password1'), 'admin_role_id' => null])->save();
+        $url = '/' . config('hellotree.cms_route_prefix') . '/product-price-variations';
+
+        $this->actingAs($admin, 'admin')->postJson($url, $key + $cells)->assertStatus(422);
+        $this->assertDatabaseMissing('product_price_variations', $key);
+
+        $row = ProductPriceVariation::create($key + ['price' => 7]);
+        $this->actingAs($admin, 'admin')->putJson($url . '/' . $row->id, $key + $cells)->assertStatus(422);
+        $this->assertEquals(7.0, (float) $row->fresh()->price);
+    }
 }

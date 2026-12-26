@@ -8,6 +8,7 @@ use App\ProductsVariation;
 use App\UserType;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
  * The one way the CMS reads and writes a variation's prices.
@@ -28,6 +29,13 @@ use Illuminate\Support\Facades\DB;
 class VariationPricing
 {
     public const PUBLIC = 'public';
+
+    /** The profit % every CMS screen accepts. */
+    public const MIN_PROFIT = -100;
+    public const MAX_PROFIT = 10000;
+
+    /** The highest price the price screens accept. */
+    public const MAX_PRICE = 1000000;
 
     /** @var array<int, array{id: int, title: string}>|null */
     private ?array $userTypes = null;
@@ -74,10 +82,15 @@ class VariationPricing
      * The percentage for a typed price, or null when no 3-dp percentage gives exactly that
      * price. The caller then keeps the price as a fixed one: what the admin typed is what
      * the customer is charged (1234.5 on a cost of 1100 was being charged as 1234.497).
+     * Also null for a percentage the forms refuse, or the row could not be saved again.
      */
     public static function exactPercentFor(float $price, float $cost): ?float
     {
         $percentage = self::percentFor($price, $cost);
+
+        if ($percentage < self::MIN_PROFIT || $percentage > self::MAX_PROFIT) {
+            return null;
+        }
 
         return abs(ProductsVariation::computeSellingPrice($cost, $percentage) - round($price, 3)) < 0.0005
             ? $percentage
@@ -181,10 +194,10 @@ class VariationPricing
             if ($change['mode'] === 'adjust' && $change['column'] !== self::PUBLIC) {
                 $errors[] = 'Adjusting by % only applies to the Public price — set a user type\'s price as a fixed price or profit % instead.';
             }
-            if (in_array($change['mode'], ['percent', 'adjust'], true) && !$this->between($change['value'], -100, 10000)) {
+            if (in_array($change['mode'], ['percent', 'adjust'], true) && !$this->between($change['value'], self::MIN_PROFIT, self::MAX_PROFIT)) {
                 $errors[] = 'Profit % must be between -100 and 10000.';
             }
-            if (in_array($change['mode'], ['fixed', 'price'], true) && !$this->between($change['value'], 0, 1000000)) {
+            if (in_array($change['mode'], ['fixed', 'price'], true) && !$this->between($change['value'], 0, self::MAX_PRICE)) {
                 $errors[] = 'A fixed price must be a number of 0 or more.';
             }
         }
@@ -265,9 +278,16 @@ class VariationPricing
             return $this->adjustPublic($variation, $change['value']);
         }
 
-        return $change['column'] === self::PUBLIC
-            ? $this->applyPublic($variation, $change['mode'], $change['value'])
-            : $this->applyTier($variation, (int) $change['column'], $change['mode'], $change['value']);
+        if ($change['column'] === self::PUBLIC) {
+            return $this->applyPublic($variation, $change['mode'], $change['value']);
+        }
+
+        try {
+            return $this->applyTier($variation, (int) $change['column'], $change['mode'], $change['value']);
+        } catch (ValidationException $e) {
+            // ProductPriceVariationObserver refused this one cell; the others are still saved.
+            return "{$label}: " . $e->validator->errors()->first();
+        }
     }
 
     /**

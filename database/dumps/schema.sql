@@ -924,6 +924,7 @@ CREATE TABLE `orders` (
   KEY `orders_statuses_id_index` (`statuses_id`),
   KEY `orders_product_variation_id_index` (`product_variation_id`),
   KEY `orders_created_at_index` (`created_at`),
+  KEY `orders_external_source_status_index` (`external_source`,`external_status`),
   CONSTRAINT `orders_product_variation_id_foreign` FOREIGN KEY (`product_variation_id`) REFERENCES `products_variations` (`id`),
   CONSTRAINT `orders_statuses_id_foreign` FOREIGN KEY (`statuses_id`) REFERENCES `statuses` (`id`),
   CONSTRAINT `orders_users_id_foreign` FOREIGN KEY (`users_id`) REFERENCES `users` (`id`) ON DELETE CASCADE

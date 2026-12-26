@@ -155,10 +155,13 @@ class ProductEditorController extends Controller
         $cost = (float) $data['cost_price'];
         $value = (float) $data['pricing_value'];
 
-        if (in_array($data['pricing_mode'], ['fixed', 'price'], true) && $value < 0) {
-            return $this->backToVariations($product)->withInput()->withErrors([
-                'quick_add' => 'A fixed price must be 0 or more.',
-            ]);
+        // The same limits as the price grid and the variation form.
+        $errors = $this->pricing->validate(collect([
+            ['column' => VariationPricing::PUBLIC, 'mode' => $data['pricing_mode'], 'value' => $value],
+        ]));
+
+        if ($errors) {
+            return $this->backToVariations($product)->withInput()->withErrors(['quick_add' => $errors[0]]);
         }
 
         $name = $data['name'][$primary];

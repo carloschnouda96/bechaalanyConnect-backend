@@ -45,6 +45,21 @@ class CatalogImporter
         'variation_is_active' => 'bool',
     ];
 
+    /** Columns stored in a varchar(191), one per language. */
+    private const SHORT_TEXTS = ['product_name', 'variation_name', 'variation_unit_label'];
+
+    private const MAX_TEXT = 191;
+
+    /** Well inside the whole-number columns (`unit_amount` is an unsigned int). */
+    private const MAX_NUMBER = 999999999;
+
+    /** "1"/"0", and the words a spreadsheet may write for them. */
+    private const YES = ['1', 'true', 'yes', 'y'];
+    private const NO = ['0', 'false', 'no', 'n'];
+
+    /** @var int[]|null */
+    private ?array $productTypeIds = null;
+
     /** product_ column => model attribute. */
     private const PRODUCT_ATTRIBUTE = [
         'product_type_id' => 'product_type_id',
@@ -72,15 +87,16 @@ class CatalogImporter
         // Slugs the file itself is about to create, so a second row naming the same new
         // product reads as "update the one being created", not "create it twice".
         $pendingProducts = [];
+        $pendingVariations = [];
 
         foreach ($rows as $row) {
-            $plan[] = $this->planRow($row, $locales, $pendingProducts);
+            $plan[] = $this->planRow($row, $locales, $pendingProducts, $pendingVariations);
         }
 
         return $plan;
     }
 
-    private function planRow(array $row, array $locales, array &$pendingProducts): array
+    private function planRow(array $row, array $locales, array &$pendingProducts, array &$pendingVariations): array
     {
         $line = $row['__line'] ?? null;
         $productSlug = (string) ($row['product_slug'] ?? '');
@@ -119,6 +135,12 @@ class CatalogImporter
         foreach (['product_slug' => $productSlug, 'variation_slug' => $variationSlug] as $column => $slug) {
             if ($slug !== '' && !preg_match('/^[\pL\pN][\pL\pN_-]*$/u', $slug)) {
                 $entry['reason'] = "{$column} may only contain letters, numbers, hyphens and underscores.";
+
+                return $entry;
+            }
+
+            if (mb_strlen($slug) > self::MAX_TEXT) {
+                $entry['reason'] = "{$column} is longer than " . self::MAX_TEXT . ' characters.';
 
                 return $entry;
             }
@@ -171,7 +193,26 @@ class CatalogImporter
 
         // A number cell is cast with (float), which reads "1,250.00" as 1 and "$1250" or
         // "abc" as 0: a formatted spreadsheet cell became a $1 price that a customer bought.
-        if ($problem = $this->badNumber($row)) {
+        if ($problem = $this->badNumber($row) ?? $this->badWord($row) ?? $this->tooLong($row, $locales)) {
+            $entry['reason'] = $problem;
+
+            return $entry;
+        }
+
+        // A new variation is on sale at whatever price it is created with, so the file has to
+        // give it one. A later line for the same slug only updates it.
+        $creatingVariation = $variationSlug !== '' && !$variation && !isset($pendingVariations[$variationSlug]);
+        $newPrice = $creatingVariation ? $this->newVariationPrice($row) : null;
+
+        if ($creatingVariation && ($newPrice === null || $newPrice <= 0 || $newPrice > VariationPricing::MAX_PRICE)) {
+            $entry['reason'] = $newPrice === null
+                ? 'A new variation needs a price, or a cost_price and a profit_percentage.'
+                : 'This would give the new variation a price of ' . $newPrice . '. It must be above 0 and at most ' . number_format(VariationPricing::MAX_PRICE) . '.';
+
+            return $entry;
+        }
+
+        if ($variation && ($problem = $this->pricedTooHigh($variation, $row))) {
             $entry['reason'] = $problem;
 
             return $entry;
@@ -193,7 +234,9 @@ class CatalogImporter
 
         if ($variationSlug !== '') {
             if (!$variation) {
-                $changes['variation'] = ['(new variation)' => [null, $variationSlug]];
+                $changes['variation'] = ['(new variation)' => [null, $variationSlug]]
+                    + ($newPrice !== null ? ['price' => [null, $newPrice]] : []);
+                $pendingVariations[$variationSlug] = true;
             } else {
                 $variationChanges = $this->diffVariation($variation, $row, $locales);
 
@@ -313,9 +356,10 @@ class CatalogImporter
 
         DB::transaction(function () use ($rows, $locales, &$summary) {
             $pendingProducts = [];
+            $pendingVariations = [];
 
             foreach ($rows as $row) {
-                $entry = $this->planRow($row, $locales, $pendingProducts);
+                $entry = $this->planRow($row, $locales, $pendingProducts, $pendingVariations);
 
                 if (in_array($entry['action'], [self::SKIPPED, self::ERROR], true)) {
                     $summary['skipped']++;
@@ -391,7 +435,8 @@ class CatalogImporter
             $variation = new ProductsVariation();
             $variation->slug = $variationSlug;
             $variation->is_active = $this->cast($row['variation_is_active'] ?? null, 'bool') ?? 0;
-            $variation->price = 0;
+            // No price here: without one in the file, ProductsVariationObserver::creating()
+            // derives it from cost and profit %, as planRow() has checked and shown.
             $variation->ht_pos = ProductsVariation::nextHtPos();
         }
 
@@ -493,9 +538,105 @@ class CatalogImporter
                     ? "{$column} must be a whole number, found \"{$value}\"."
                     : "{$column} must be a plain number such as 1250.50, with no thousands separator, currency sign or minus; found \"{$value}\".";
             }
+
+            $most = $cast === 'int' ? self::MAX_NUMBER : VariationPricing::MAX_PRICE;
+
+            if ((float) $value > $most) {
+                return "{$column} can be at most " . number_format($most) . "; found \"{$value}\".";
+            }
+
+            if ($column === 'product_type_id' && !in_array((int) $value, $this->productTypeIds(), true)) {
+                return "product_type_id {$value} does not exist; use one of " . implode(', ', $this->productTypeIds()) . '.';
+            }
         }
 
         return null;
+    }
+
+    /** The first yes/no cell holding any other word, as a sentence. It used to be read as "no". */
+    private function badWord(array $row): ?string
+    {
+        foreach (self::PRODUCT_COLUMNS + self::VARIATION_COLUMNS as $column => $cast) {
+            if ($cast !== 'bool' || $this->absent($row, $column)) {
+                continue;
+            }
+
+            $value = trim((string) $row[$column]);
+
+            if (!in_array(strtolower($value), [...self::YES, ...self::NO], true)) {
+                return "{$column} must be 1 or 0 (or yes/no, true/false); found \"{$value}\".";
+            }
+        }
+
+        return null;
+    }
+
+    private function tooLong(array $row, array $locales): ?string
+    {
+        foreach (self::SHORT_TEXTS as $column) {
+            foreach ($locales as $locale) {
+                if (mb_strlen((string) ($row["{$column}_{$locale}"] ?? '')) > self::MAX_TEXT) {
+                    return "{$column}_{$locale} is longer than " . self::MAX_TEXT . ' characters.';
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /** @return int[] */
+    private function productTypeIds(): array
+    {
+        return $this->productTypeIds ??= DB::table('product_type')->orderBy('id')->pluck('id')->map(fn ($id) => (int) $id)->all();
+    }
+
+    /**
+     * Whether the row's cost, profit % or unit would re-price an existing variation, publicly or
+     * for a user type on a %, above what the price screens accept.
+     */
+    private function pricedTooHigh(ProductsVariation $variation, array $row): ?string
+    {
+        $after = new ProductsVariation();
+        $given = false;
+
+        foreach (['cost_price', 'profit_percentage', 'unit_amount'] as $column) {
+            $inRow = !$this->absent($row, $column);
+            $given = $given || $inRow;
+            $after->{$column} = $inRow ? $this->cast($row[$column], self::VARIATION_COLUMNS[$column]) : $variation->{$column};
+        }
+
+        if (!$given || $after->cost_price === null) {
+            return null;
+        }
+
+        $highest = max([
+            $after->effectiveProfitPercentage(),
+            ...$variation->priceVariations->pluck('profit_percentage')->filter(fn ($value) => $value !== null)->map(fn ($value) => (float) $value),
+        ]);
+        $price = ProductsVariation::computeSellingPrice((float) $after->cost_price * $after->pricingUnit(), $highest);
+
+        return $price > VariationPricing::MAX_PRICE
+            ? "This cost_price would give a price of {$price}, above the limit of " . number_format(VariationPricing::MAX_PRICE) . '.'
+            : null;
+    }
+
+    /** What a new variation would be sold at, or null when the row does not say. */
+    private function newVariationPrice(array $row): ?float
+    {
+        if (!$this->absent($row, 'price')) {
+            return $this->cast($row['price'], 'decimal');
+        }
+
+        if ($this->absent($row, 'cost_price') || $this->absent($row, 'profit_percentage')) {
+            return null;
+        }
+
+        $variation = new ProductsVariation();
+        foreach (['cost_price', 'profit_percentage', 'unit_amount'] as $column) {
+            $variation->{$column} = $this->cast($row[$column] ?? null, self::VARIATION_COLUMNS[$column]);
+        }
+
+        return $variation->priceFromCost();
     }
 
     private function cast($value, string $type)
@@ -512,8 +653,7 @@ class CatalogImporter
             'int' => (int) $value,
             'float' => (float) $value,
             'decimal' => round((float) $value, 3),
-            // "1"/"0", but also the "TRUE"/"yes" a spreadsheet may produce.
-            'bool' => in_array(strtolower((string) $value), ['1', 'true', 'yes', 'y'], true) ? 1 : 0,
+            'bool' => in_array(strtolower((string) $value), self::YES, true) ? 1 : 0,
             default => $value,
         };
     }

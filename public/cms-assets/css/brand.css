@@ -358,6 +358,7 @@ html body .alert-info { color: var(--bc-blue); background-color: var(--bc-blue-s
 
 html body .toast { background-color: var(--bc-green); border: none; border-radius: var(--bc-radius-sm); box-shadow: 0 8px 24px rgba(7, 7, 7, .2); font-weight: 500; }
 html body .toast.error, html body .toast.bc-toast-error { background-color: var(--bc-red-deep); }
+html body .toast.bc-toast-warning { background-color: var(--bc-amber); }
 
 /* ---------- Footer ---------- */
 
