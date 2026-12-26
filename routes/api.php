@@ -85,6 +85,9 @@ Route::get('/credits-receipt/{id}', [CreditsController::class, 'receipt'])
     ->middleware('signed')
     ->name('credits.receipt');
 
+// The addresses in the storefront's sitemap.xml (guest catalog only).
+Route::get('/sitemap', \App\Http\Controllers\SitemapController::class);
+
 Route::get('/cron/suppliers/sync', [CronController::class, 'suppliersSync'])
     ->middleware('throttle:cron');
 Route::get('/cron/suppliers/check-orders', [CronController::class, 'suppliersCheckOrders'])
