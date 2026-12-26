@@ -46,7 +46,8 @@ class DashboardMetrics
     }
 
     /**
-     * Revenue and profit for today and month-to-date, over approved orders.
+     * Revenue and profit for today and month-to-date, over approved orders. Days are Beirut
+     * days, as in the Sales report; order dates are stored in UTC.
      *
      * Only meaningful now that orders.total_price is DECIMAL: while it was LONGTEXT,
      * MySQL coerced any non-numeric row to 0 inside SUM() and quietly under-reported.
@@ -70,9 +71,11 @@ class DashboardMetrics
                 ];
             };
 
+            $now = now(config('reports.orders.timezone', 'Asia/Beirut'))->toImmutable();
+
             return [
-                'today' => $row(now()->startOfDay()),
-                'month' => $row(now()->startOfMonth()),
+                'today' => $row($now->startOfDay()->utc()),
+                'month' => $row($now->startOfMonth()->utc()),
                 'all_time' => $row(null),
             ];
         });
