@@ -30,8 +30,19 @@ abstract class CheckSupplierOrdersCommand extends Command
             return self::FAILURE;
         }
         if (!$connector->isEnabled()) {
-            $this->warn(ucfirst($key) . ' sync is disabled (set ' . strtoupper($key) . '_SYNC_ENABLED=true to enable).');
-            return self::SUCCESS;
+            // Switched off stops new purchases, not the orders it already holds: a pending one
+            // would otherwise never be completed or refunded.
+            $holds = Order::withoutGlobalScope('cms_draft_flag')
+                ->where('external_source', $key)
+                ->where('external_status', SupplierOrderResult::PENDING)
+                ->exists();
+
+            if (!$holds) {
+                $this->warn(ucfirst($key) . ' sync is disabled (set ' . strtoupper($key) . '_SYNC_ENABLED=true to enable).');
+                return self::SUCCESS;
+            }
+
+            $this->warn(ucfirst($key) . ' is switched off: only following the orders it already holds.');
         }
         if (!$connector->isConfigured()) {
             $this->error(ucfirst($key) . ' API is not configured (missing credentials).');
@@ -58,6 +69,7 @@ abstract class CheckSupplierOrdersCommand extends Command
             ->get();
 
         $this->reportStaleParkedOrders($key);
+        $this->reportOrdersNeedingStaff($key);
 
         $this->info("Checking {$orders->count()} pending {$key} order(s)…");
 
@@ -82,6 +94,27 @@ abstract class CheckSupplierOrdersCommand extends Command
     }
 
     /**
+     * Orders a connector flagged for a person, or that have been pending for days. They are on
+     * Supplier health; this is the reminder, at most once an hour per supplier.
+     */
+    private function reportOrdersNeedingStaff(string $key): void
+    {
+        $ids = \App\Services\Suppliers\OrdersNeedingStaff::query($key)
+            ->where('orders.external_order_id', 'not like', SupplierOrderResult::PARKED_ID_PREFIX . '%')
+            ->orderBy('orders.id')
+            ->limit(50)
+            ->pluck('orders.id')
+            ->all();
+
+        if ($ids && \Illuminate\Support\Facades\Cache::add('supplier-needs-staff-alert:' . $key, 1, 3600)) {
+            Log::critical('Supplier orders are waiting for a person: check them on Supplier health', [
+                'source' => $key,
+                'order_ids' => $ids,
+            ]);
+        }
+    }
+
+    /**
      * A parked id is written before the supplier call, so a worker that died mid-request
      * leaves one with no log line and no poll. Nothing else would ever surface it.
      */
@@ -93,7 +126,9 @@ abstract class CheckSupplierOrdersCommand extends Command
             ->where('external_order_id', 'like', SupplierOrderResult::PARKED_ID_PREFIX . '%')
             // Rejecting is how staff settle one, and it must keep its id so it is never re-sent.
             ->where('statuses_id', Order::STATUS_APPROVED)
-            ->where('created_at', '<', now()->subHour())
+            // From the send, as OrdersNeedingStaff counts it: an old order is not late the minute
+            // it is approved.
+            ->whereRaw('COALESCE(supplier_sent_at, created_at) < ?', [now()->subHour()])
             ->orderBy('id')
             ->limit(50)
             ->pluck('id')

@@ -4,10 +4,12 @@ namespace App\Http\Controllers;
 
 use App\ApiKey;
 use App\ApiWebhook;
+use App\Models\User;
 use App\Services\Reseller\WebhookSender;
 use App\Services\Reseller\WebhookUrlGuard;
 use App\Services\Reseller\WebhookUrlRejected;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -59,14 +61,26 @@ class ApiKeysController extends Controller
 
         $this->confirmPassword($request);
 
-        if (ApiKey::where('user_id', $user->id)->whereNull('revoked_at')->count() >= self::MAX_ACTIVE_KEYS) {
+        // Counted and created under the owner's row lock, so requests sent together cannot
+        // each see four keys and all create a fifth.
+        $issued = DB::transaction(function () use ($user, $data) {
+            User::whereKey($user->id)->lockForUpdate()->first();
+
+            if (ApiKey::where('user_id', $user->id)->whereNull('revoked_at')->count() >= self::MAX_ACTIVE_KEYS) {
+                return null;
+            }
+
+            return ApiKey::issue($user, $data['name'], $data['allowed_ips'] ?? null);
+        });
+
+        if ($issued === null) {
             return response()->json([
                 'message' => __('api.api_keys.limit', ['max' => self::MAX_ACTIVE_KEYS]),
                 'code' => 'api_key_limit',
             ], 422);
         }
 
-        [$key, $plain] = ApiKey::issue($user, $data['name'], $data['allowed_ips'] ?? null);
+        [$key, $plain] = $issued;
 
         try {
             Mail::send('emails.api-key-created', ['user' => $user, 'keyName' => $key->name], function ($message) use ($user) {

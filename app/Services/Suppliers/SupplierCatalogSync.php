@@ -233,6 +233,19 @@ class SupplierCatalogSync
         /** @var SupplierProduct[] $products */
         $products = $connector->fetchCatalog();
 
+        // A reply with no products is not a catalog. Suppliers answer HTTP 200 with an error
+        // page, an error envelope or an empty list when they are down, and reading that as
+        // "everything was withdrawn" took the whole supplier off sale until the next good
+        // run. Connectors that build their catalog from several endpoints report what they
+        // reached through PartialCatalogAware and are judged on that instead.
+        if ($products === [] && !$connector instanceof PartialCatalogAware) {
+            throw new SupplierApiException(sprintf(
+                'The %s reply held no products, so nothing was imported or withdrawn. '
+                . 'If the supplier really sells nothing now, switch its products off with Active.',
+                $source
+            ));
+        }
+
         // 1 + 2. Discover & upsert supplier categories from the feed.
         $summary['categories'] = $this->discoverCategories($products, $source);
 
@@ -605,8 +618,12 @@ class SupplierCatalogSync
 
         $externalId = self::groupExternalId($supplierCategory);
 
+        // Looked up per supplier: two accounts of one platform (usharez and Mobile Zone) use
+        // the same category ids, and each owns its own grouped product. Orders resolve the
+        // supplier from the variation, never from this id alone.
         $product = Product::withoutGlobalScope('cms_draft_flag')
             ->where('external_id', $externalId)
+            ->where(fn ($q) => $q->where('external_source', $source)->orWhereNull('external_source'))
             ->first();
 
         if ($product && $product->external_source !== $source) {

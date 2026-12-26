@@ -516,7 +516,7 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
                 );
             }
 
-            return match ($family) {
+            return $this->parkWhenUnidentified($order, match ($family) {
                 self::FAMILY_BUNDLE => $this->placeBundleOrder($order, $ref),
                 self::FAMILY_SMS_CREDIT => $this->placeSmsOrder($order, $ref, 'credit'),
                 self::FAMILY_SMS_GIFT => $this->placeSmsOrder($order, $ref, 'gift'),
@@ -524,7 +524,7 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
                 self::FAMILY_TELECOM_VOUCHER => $this->placeTelecomOrder($order, $ref, 'voucher'),
                 self::FAMILY_TELECOM_RECHARGE => $this->placeTelecomOrder($order, $ref, 'recharge'),
                 default => throw new UmanageBusinessException("Unrecognised U-Manage external_id: {$externalId}"),
-            };
+            });
         } catch (UmanageIndeterminateException $e) {
             Log::critical('U-Manage order outcome indeterminate — reconcile manually', [
                 'order_id' => $order->id,
@@ -998,6 +998,25 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
         }
 
         return strlen($digits) === 8 ? $digits : null;
+    }
+
+    /**
+     * The store accepted the purchase but named no order, so nothing can poll it. With a
+     * synthetic id it was polled as a silent no-op for ever, on no list. Parked, it is on
+     * Supplier health and in the hourly alarm, and it is never re-sent.
+     */
+    private function parkWhenUnidentified(Order $order, SupplierOrderResult $result): SupplierOrderResult
+    {
+        if ($result->status !== SupplierOrderResult::PENDING
+            || !str_contains((string) $result->externalOrderId, ':umanage-')) {
+            return $result;
+        }
+
+        return new SupplierOrderResult(
+            externalOrderId: SupplierOrderResult::PARKED_ID_PREFIX . ($order->external_order_uuid ?: $order->id),
+            status: SupplierOrderResult::PENDING,
+            raw: [SupplierOrderResult::NEEDS_REVIEW => 'accepted_without_order_id'] + $result->raw,
+        );
     }
 
     /** `{family}:{supplier_id}` so checkOrder can route; synthetic when absent. */

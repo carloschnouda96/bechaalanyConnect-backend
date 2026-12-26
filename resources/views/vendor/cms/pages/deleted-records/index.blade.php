@@ -51,7 +51,7 @@
                                     <br><small class="text-muted">#{{ $order->product_variation_id }}</small>
                                 </td>
                                 <td>{{ optional($order->statuses)->title ?? '—' }}</td>
-                                <td class="text-right">{{ number_format((float) $order->total_price, 2) }}</td>
+                                <td class="text-right">{{ \App\Support\Money::format($order->total_price) }}</td>
                                 <td>{{ optional($order->deleted_at)->format('Y-m-d H:i') }}</td>
                                 <td class="text-right text-nowrap">
                                     @include('cms::pages/deleted-records/_actions', [
@@ -93,7 +93,7 @@
                                 <td>#{{ $transfer->id }}</td>
                                 <td>{{ optional($transfer->users)->username ?? '—' }}</td>
                                 <td>{{ optional($transfer->statuses)->title ?? '—' }}</td>
-                                <td class="text-right">{{ number_format((float) $transfer->amount, 2) }}</td>
+                                <td class="text-right">{{ \App\Support\Money::format($transfer->amount) }}</td>
                                 <td>{{ optional($transfer->deleted_at)->format('Y-m-d H:i') }}</td>
                                 <td class="text-right text-nowrap">
                                     @include('cms::pages/deleted-records/_actions', [
@@ -140,7 +140,7 @@
                                 <td>#{{ $user->id }}</td>
                                 <td>{{ $user->username }}</td>
                                 <td>{{ $user->email }}</td>
-                                <td class="text-right">{{ number_format((float) $user->credits_balance, 2) }}</td>
+                                <td class="text-right">{{ \App\Support\Money::format($user->credits_balance) }}</td>
                                 <td>{{ optional($user->deleted_at)->format('Y-m-d H:i') }}</td>
                                 <td class="text-right text-nowrap">
                                     @include('cms::pages/deleted-records/_actions', [

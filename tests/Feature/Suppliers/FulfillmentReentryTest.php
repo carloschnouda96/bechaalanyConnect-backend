@@ -50,6 +50,30 @@ class FulfillmentReentryTest extends TestCase
         ]);
     }
 
+    /**
+     * "Pending at the supplier for days" is counted from when the order was sent, not from when
+     * the customer placed it: an order that waited four days for approval was listed as stuck
+     * the minute it was approved, which invites a refund of an order that is on its way.
+     */
+    public function test_an_old_order_sent_a_minute_ago_is_not_listed_as_stuck(): void
+    {
+        Http::fake(['1xpanel.test/*' => Http::response(['order' => 777])]);
+        $order = $this->order();
+        \Illuminate\Support\Facades\DB::table('orders')->where('id', $order->id)->update(['created_at' => now()->subDays(4)]);
+
+        app(SupplierOrderFulfillment::class)->fulfill(Order::find($order->id));
+
+        $sent = Order::find($order->id);
+        $this->assertSame('pending', $sent->external_status);
+        $this->assertNotNull($sent->supplier_sent_at);
+        $this->assertFalse(\App\Services\Suppliers\OrdersNeedingStaff::query()->whereKey($order->id)->exists());
+
+        $this->travel(3)->days();
+
+        $this->assertTrue(\App\Services\Suppliers\OrdersNeedingStaff::query()->whereKey($order->id)->exists());
+        $this->assertStringContainsString('after 3 day(s)', \App\Services\Suppliers\OrdersNeedingStaff::reasonFor($sent)[1]);
+    }
+
     public function test_a_second_worker_does_not_send_while_the_first_holds_the_order(): void
     {
         Http::fake();

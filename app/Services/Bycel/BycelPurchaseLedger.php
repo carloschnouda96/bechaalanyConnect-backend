@@ -86,6 +86,18 @@ class BycelPurchaseLedger
         ?string $recipient,
         string $uuid
     ): BycelPurchase {
+        // Reading the catalog and the report took seconds since fulfill() checked the order, and
+        // staff can have marked it delivered or rejected it meanwhile. Nothing is sent yet, so
+        // stop here: the job's next try finds the order settled and ends.
+        $stored = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->lockForUpdate()
+            ->first(['id', 'statuses_id', 'external_order_id', 'external_status']);
+        if (!$stored
+            || (int) $stored->statuses_id !== Order::STATUS_APPROVED
+            || $stored->external_status === \App\Services\Suppliers\SupplierOrderResult::COMPLETED
+            || !in_array($stored->external_order_id, [null, '', $family . ':' . $uuid], true)) {
+            throw new SupplierApiException("Order #{$order->id} was settled while its Bycel purchase was being prepared: nothing was sent.");
+        }
+
         // order_uuid is UNIQUE: a retry after a gate rejection re-opens that dead intent.
         $purchase = BycelPurchase::updateOrCreate(['order_uuid' => $uuid], [
             'order_id' => $order->id,
@@ -113,6 +125,28 @@ class BycelPurchaseLedger
         $order->external_status = \App\Services\Suppliers\SupplierOrderResult::PENDING;
 
         return $purchase;
+    }
+
+    /**
+     * Undo openIntent()'s pre-write after a proven refusal, so a retry may send the order.
+     * Only while the row still says what openIntent() wrote: staff can have marked the order
+     * delivered during the request, and clearing that made the retry buy it again.
+     */
+    public function releaseOrder(Order $order, string $family): void
+    {
+        Order::withoutGlobalScope('cms_draft_flag')->withTrashed()
+            ->whereKey($order->id)
+            ->where('external_order_id', $family . ':' . $order->external_order_uuid)
+            ->where('external_status', \App\Services\Suppliers\SupplierOrderResult::PENDING)
+            ->update(['external_order_id' => null, 'external_status' => null]);
+
+        $current = Order::withoutGlobalScope('cms_draft_flag')->withTrashed()->find($order->id);
+        if ($current) {
+            $order->setRawAttributes($current->getAttributes(), true);
+        } else {
+            $order->external_order_id = null;
+            $order->external_status = null;
+        }
     }
 
     public function recordResponse(BycelPurchase $purchase, string $result): void

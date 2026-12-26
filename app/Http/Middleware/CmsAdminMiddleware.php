@@ -20,6 +20,8 @@ use Str;
  *    below are worked out from the raw one, so %65dit read as "show", not "edit".
  *  - A role admin cannot act on a super admin, whichever controller a route reaches. A route
  *    cache keeps the vendor's PUT|PATCH resource route ahead of the app's override.
+ *  - A role admin cannot write Admin roles, change their own role, or touch or hand out a role
+ *    that holds rights theirs lacks (App\Support\AdminHierarchy).
  *  - The CMS log is written after the permission check, with the record id from the route.
  *    A body field called id could otherwise name the wrong record.
  */
@@ -173,6 +175,12 @@ class CmsAdminMiddleware
                     if ($targets && \Hellotreedigital\Cms\Models\Admin::whereIn('id', $targets)->whereNull('admin_role_id')->exists()) {
                         abort(403);
                     }
+                }
+
+                // What a role admin may write on Admins and Admin roles (see AdminHierarchy).
+                if (in_array($route, ['admins', 'admin-roles'], true) && ($request->isMethod('post') || $request->isMethod('put') || $request->isMethod('delete'))) {
+                    $refusal = \App\Support\AdminHierarchy::refusal((int) $admin['id'], (int) $admin['admin_role_id'], $route, $request_path_array[1] ?? null, $request);
+                    if ($refusal) abort(403, $refusal);
                 }
 
                 if ($request->isMethod('post')) {

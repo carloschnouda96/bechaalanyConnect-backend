@@ -6,9 +6,11 @@ use App\BycelPurchase;
 use App\Http\Controllers\Controller;
 use App\Jobs\FulfillSupplierOrderJob;
 use App\Order;
+use App\ProductsVariation;
 use App\Services\Bycel\BycelClient;
 use App\Services\Bycel\BycelPurchaseLedger;
 use App\Services\Suppliers\Contracts\HasCreditLine;
+use App\Services\Suppliers\OrdersNeedingStaff;
 use App\Services\Suppliers\SupplierOrderFulfillment;
 use App\Services\Suppliers\SupplierOrderResult;
 use App\Services\Suppliers\SupplierRegistry;
@@ -44,19 +46,31 @@ class SupplierHealthController extends Controller
     {
         $suppliers = [];
 
-        foreach ($registry->enabled() as $connector) {
+        // A switched-off supplier stays on the page while it has credentials or holds open
+        // orders, marked as off. Its balance is not asked for: nothing is bought from it.
+        $off = array_filter($registry->all(), fn ($c) => !$this->safely(fn () => $c->isEnabled(), false)
+            && $this->safely(fn () => $c->isConfigured(), false));
+        foreach ($registry->switchedOffHoldingOrders() as $holding) {
+            $off[] = $holding;
+        }
+        $shown = [];
+        foreach (array_merge($registry->enabled(), $off) as $connector) {
+            $shown[$connector->key()] = $connector;
+        }
+
+        foreach ($shown as $connector) {
             $key = $connector->key();
 
             $suppliers[] = [
                 'key' => $key,
+                'enabled' => $this->safely(fn () => $connector->isEnabled(), false),
                 'configured' => $this->safely(fn () => $connector->isConfigured(), false),
-                'balance' => $this->balanceFor($connector),
-                'credit_line' => $this->creditLineFor($connector),
+                'balance' => $connector->isEnabled() ? $this->balanceFor($connector) : null,
+                'credit_line' => $connector->isEnabled() ? $this->creditLineFor($connector) : null,
                 'low_balance_threshold' => \App\Services\Suppliers\LowBalanceAlert::threshold($key),
                 'orders_pending' => Order::where('external_source', $key)->where('external_status', 'pending')->count(),
                 'orders_unplaced' => Order::where('external_source', $key)
-                    ->where('statuses_id', Order::STATUS_APPROVED)
-                    ->whereNull('external_order_id')
+                    ->neverSentToSupplier()
                     ->count(),
                 'orders_failed' => Order::where('external_source', $key)->where('external_status', 'failed')->count(),
                 // Written by SyncSupplierCatalogCommand; the hourly cron has no flash of its own.
@@ -66,33 +80,47 @@ class SupplierHealthController extends Controller
 
         // The actionable list: the customer has paid and the supplier never got it.
         $unplaced = Order::with('users:id,username,email')
-            ->where('statuses_id', Order::STATUS_APPROVED)
             ->whereNotNull('external_source')
-            ->whereNull('external_order_id')
+            ->neverSentToSupplier()
             ->orderByDesc('created_at')
             ->limit(100)
             ->get();
 
-        // The outcome at the supplier is unknown, so nothing re-sends or refunds these.
-        // Pending at the supplier: they stay here until staff check and reject, or it resolves.
-        $parked = Order::with('users:id,username,email')
-            ->where('external_status', 'pending')
-            ->where('external_order_id', 'like', \App\Services\Suppliers\SupplierOrderResult::PARKED_ID_PREFIX . '%')
-            // Rejecting settles one but keeps its id, which is what stops a re-send.
-            ->where('statuses_id', Order::STATUS_APPROVED)
-            ->orderBy('created_at')
+        // Paid, approved, pending at the supplier and not going to settle by themselves: an
+        // unknown outcome (parked), an answer a connector flagged for a person, or simply
+        // pending for days. Nothing re-sends or refunds these; rejecting one keeps its id,
+        // which is what stops a re-send.
+        $parked = OrdersNeedingStaff::query()
+            ->with('users:id,username,email')
+            ->orderBy('orders.created_at')
             ->limit(100)
             ->get();
 
-        // Bycel purchases the resolver refused to auto-deliver. These are the only
-        // orders in the system where a customer is waiting on a human decision.
+        // Bycel purchases the resolver refused to auto-deliver, plus any purchase that got no
+        // answer and that no report row has explained after an hour (on a quiet account
+        // nothing else would ever release it).
         $bycelReview = BycelPurchase::with('order:id,users_id,total_price,created_at')
-            ->where('state', BycelPurchase::STATE_AMBIGUOUS)
+            ->where(fn ($q) => $this->bycelAwaitingDecision($q))
             ->orderByDesc('id')
             ->limit(50)
             ->get();
 
         return view('cms::pages/supplier-health/index', compact('suppliers', 'unplaced', 'parked', 'bycelReview'));
+    }
+
+    /** Ambiguous, or sent over an hour ago with no report row and an order still waiting. */
+    private function bycelAwaitingDecision($query)
+    {
+        return $query
+            ->where('state', BycelPurchase::STATE_AMBIGUOUS)
+            ->orWhere(fn ($q) => $q
+                ->where('state', BycelPurchase::STATE_SENT)
+                ->whereNull('merchant_purchase_id')
+                ->where('created_at', '<', now()->subHour())
+                ->whereIn('order_id', Order::withoutGlobalScope('cms_draft_flag')
+                    ->where('statuses_id', Order::STATUS_APPROVED)
+                    ->where('external_status', SupplierOrderResult::PENDING)
+                    ->select('id')));
     }
 
     /**
@@ -187,10 +215,23 @@ class SupplierHealthController extends Controller
             return back()->with('success', "Bycel purchase #{$record->id} is a recharge Bycel confirmed, so it cannot be abandoned and refunded.");
         }
 
+        // The order was delivered another way (staff marked it delivered): refunding it would
+        // give the goods away. Close the purchase instead.
+        $delivered = Order::withoutGlobalScope('cms_draft_flag')->withTrashed()
+            ->whereKey($record->order_id)->value('external_status') === SupplierOrderResult::COMPLETED;
+        if ($delivered) {
+            BycelPurchase::where('id', $record->id)
+                ->where('state', BycelPurchase::STATE_AMBIGUOUS)
+                ->whereNull('merchant_purchase_id')
+                ->update(['state' => BycelPurchase::STATE_ABANDONED, 'resolver_reason' => 'closed: the order was marked delivered by staff']);
+
+            return back()->with('success', "Order #{$record->order_id} is already marked delivered, so nothing was refunded. Bycel purchase #{$record->id} was closed.");
+        }
+
         // Conditional, so a double click or a purchase claimed meanwhile cannot refund a
         // delivered PIN: the page only offers this on ambiguous purchases, the route takes any id.
         $moved = BycelPurchase::where('id', $record->id)
-            ->where('state', BycelPurchase::STATE_AMBIGUOUS)
+            ->where(fn ($q) => $this->bycelAwaitingDecision($q))
             ->whereNull('merchant_purchase_id')
             ->update(['state' => BycelPurchase::STATE_ABANDONED, 'resolver_reason' => 'abandoned via supplier health page']);
         if ($moved === 0) {
@@ -199,10 +240,15 @@ class SupplierHealthController extends Controller
 
         $order = Order::withoutGlobalScope('cms_draft_flag')->find($record->order_id);
         if ($order) {
-            $order->external_status = SupplierOrderResult::FAILED;
-            $order->save();
+            // Conditional for the same reason: a delivery recorded since the check above wins.
+            $failed = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)
+                ->where(fn ($q) => $q->whereNull('external_status')->orWhere('external_status', '!=', SupplierOrderResult::COMPLETED))
+                ->update(['external_status' => SupplierOrderResult::FAILED]);
+            if ($failed === 0) {
+                return back()->with('success', "Order #{$order->id} is already marked delivered, so nothing was refunded.");
+            }
             // Routes the refund through the same engine path every supplier uses.
-            $fulfillment->refreshStatus($order);
+            $fulfillment->refreshStatus($order->fresh());
         }
 
         return back()->with('success', "Bycel purchase #{$record->id} abandoned; order #{$record->order_id} refunded.");
@@ -288,7 +334,15 @@ class SupplierHealthController extends Controller
             return back()->with('success', "Order #{$id} has already been placed with the supplier.");
         }
 
-        FulfillSupplierOrderJob::dispatch($order->id);
+        // The job refuses it too, but only after staff were told it is on its way.
+        $variation = ProductsVariation::withoutGlobalScope('cms_draft_flag')->find($order->product_variation_id);
+        if ($variation && SupplierOrderFulfillment::supplierIsOff($variation)) {
+            return back()->with('success', "Order #{$id} was not sent: its supplier is switched off. Switch the supplier on and retry, or reject the order to refund the customer.");
+        }
+
+        if (!FulfillSupplierOrderJob::dispatchSafely((int) $order->id)) {
+            return back()->with('success', "Order #{$id} could not be sent: the supplier refused or did not answer. It is still listed here; see the log for the reason.");
+        }
 
         return back()->with('success', "Order #{$id} queued for fulfillment.");
     }
@@ -331,6 +385,13 @@ class SupplierHealthController extends Controller
         $adminId = auth('admin')->id();
 
         $fulfillment->markCompleted($order, 'admin_mark_delivered', (bool) $data['notify_customer'], $adminId, $codeHtml);
+
+        // A Bycel purchase still waiting for a decision would otherwise keep offering
+        // "Abandon & refund" for an order the customer now has.
+        BycelPurchase::where('order_id', $order->id)
+            ->where('state', BycelPurchase::STATE_AMBIGUOUS)
+            ->whereNull('merchant_purchase_id')
+            ->update(['state' => BycelPurchase::STATE_ABANDONED, 'resolver_reason' => 'closed: the order was marked delivered by staff']);
 
         Log::warning('Order marked delivered by hand', [
             'order_id' => $order->id,

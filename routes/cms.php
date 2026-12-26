@@ -223,6 +223,11 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     Route::get('/admins/{admin}/edit', 'App\Http\Controllers\Cms\AdminsController@edit');
     Route::put('/admins/{admin}', 'App\Http\Controllers\Cms\AdminsController@update');
     Route::delete('/admins/{admin}', 'App\Http\Controllers\Cms\AdminsController@destroy');
+    Route::post('/admins', 'App\Http\Controllers\Cms\AdminsController@store');
+    // A role that still has admins is not deleted: the foreign key used to take them with it.
+    Route::delete('/admin-roles/{admin_role}', 'App\Http\Controllers\Cms\AdminRolesController@destroy');
+    // An admin's own password: the current one is asked for, and it has to be a real password.
+    Route::post('/profile/edit', 'App\Http\Controllers\Cms\AdminProfileController@update');
 
 
 	/* End admin route group */

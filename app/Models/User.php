@@ -61,6 +61,29 @@ class User extends Authenticatable
         return $user && strtolower(trim($user->email)) === $email ? $user : null;
     }
 
+    /**
+     * A free handle built from a display name somebody else's system supplied (Google). The
+     * name itself went into the UNIQUE username column: the second "Rami Khoury" got a 500 on
+     * every try, and spaces or markup were stored that the site's own forms refuse.
+     * Deleted accounts count as taken: the column's unique index sees them too.
+     */
+    public static function handleFrom(?string $name): string
+    {
+        $base = preg_replace('/[^\pL\pN_-]+/u', '', preg_replace('/\s+/u', '_', trim((string) $name)));
+        $base = trim(mb_substr((string) $base, 0, 22), '_-');
+
+        if (mb_strlen($base) < 3) {
+            $base = 'user';
+        }
+
+        $handle = $base;
+        for ($try = 0; $try < 20 && self::withTrashed()->where('username', $handle)->exists(); $try++) {
+            $handle = $base . '_' . bin2hex(random_bytes(3));
+        }
+
+        return $handle;
+    }
+
     const VERIFICATION_STATUS_SLUGS = [
         self::VERIFICATION_UNSUBMITTED => 'unsubmitted',
         self::VERIFICATION_PENDING => 'pending',
@@ -126,7 +149,11 @@ class User extends Authenticatable
 
     public function orders()
     {
-        return $this->hasMany('App\Order', 'users_id')->with(['product_variation.product'])->orderBy('created_at', 'desc');
+        // Without the tier table: it lists every user type's price for the variation, and this
+        // relation ships on login, the profile and the profile update.
+        return $this->hasMany('App\Order', 'users_id')
+            ->with(['product_variation' => fn ($q) => $q->without('priceVariations'), 'product_variation.product'])
+            ->orderBy('created_at', 'desc');
     }
 
     public function credits()

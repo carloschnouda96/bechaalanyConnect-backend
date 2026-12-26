@@ -91,9 +91,8 @@ class DashboardMetrics
                 // The documented cause is U-Manage returning 429: the job's 3 retries
                 // at 30s are exhausted long before the API's requested 1h backoff, so
                 // the order sits Approved-but-unplaced with nothing surfacing it.
-                'unplaced_supplier_orders' => Order::where('statuses_id', Order::STATUS_APPROVED)
-                    ->whereNotNull('external_source')
-                    ->whereNull('external_order_id')
+                'unplaced_supplier_orders' => Order::whereNotNull('external_source')
+                    ->neverSentToSupplier()
                     ->count(),
 
                 // Supplier orders the supplier itself reported as failed.

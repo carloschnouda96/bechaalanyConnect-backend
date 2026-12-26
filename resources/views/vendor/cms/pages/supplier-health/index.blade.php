@@ -36,7 +36,12 @@
                     <tbody>
                         @foreach ($suppliers as $s)
                             <tr>
-                                <td class="font-weight-bold">{{ $s['key'] }}</td>
+                                <td class="font-weight-bold">
+                                    {{ $s['key'] }}
+                                    @if (empty($s['enabled']))
+                                        <div><span class="badge badge-secondary" title="Nothing new is bought from this supplier. It is shown because it still holds open orders, which are followed until they settle.">Switched off</span></div>
+                                    @endif
+                                </td>
                                 <td>
                                     @if ($s['configured'])
                                         <span class="badge badge-success">configured</span>
@@ -45,7 +50,9 @@
                                     @endif
                                 </td>
                                 <td class="text-right">
-                                    @if (is_null($s['balance']))
+                                    @if (empty($s['enabled']))
+                                        <span class="text-muted" title="Not asked for while the supplier is switched off.">not checked</span>
+                                    @elseif (is_null($s['balance']))
                                         {{-- Never render 0.00 for an unreachable API: that reads as a
                                              real answer and would send someone topping up an account
                                              that is actually fine. --}}
@@ -156,7 +163,7 @@
                                 <td>#{{ $order->id }}</td>
                                 <td>{{ optional($order->users)->username ?? '—' }}</td>
                                 <td>{{ $order->external_source }}</td>
-                                <td class="text-right">{{ number_format((float) $order->total_price, 2) }}</td>
+                                <td class="text-right">{{ \App\Support\Money::format($order->total_price) }}</td>
                                 <td>{{ optional($order->created_at)->format('Y-m-d H:i') }}</td>
                                 <td class="text-right">
                                     <form method="post" action="{{ url($prefix . '/supplier-health/retry/' . $order->id) }}"
@@ -173,11 +180,14 @@
             </div>
         @endif
 
-        <h5 class="mt-4">Parked orders</h5>
+        <h5 class="mt-4">Parked orders and others waiting on a person</h5>
         <p class="text-muted">
-            The request to the supplier gave no definite answer, or never finished. It is not sent
-            again and not refunded automatically. Check the supplier's panel: if there is no order,
-            reject it on the order page to refund the customer. If it was delivered, mark it delivered here.
+            Paid and approved, and not going to settle by themselves: the request gave no definite
+            answer, the supplier's answer needs someone to read it, or the order has been pending
+            for more than {{ \App\Services\Suppliers\OrdersNeedingStaff::stuckAfterHours() }} hours.
+            None is sent again or refunded automatically. Check the supplier's panel: if there is no
+            order, or it was not delivered, reject it on the order page to refund the customer. If it
+            was delivered, mark it delivered here.
         </p>
         @if ($parked->isEmpty())
             <p class="text-success mb-0">None.</p>
@@ -185,7 +195,7 @@
             <div class="table-responsive">
                 <table class="table table-hover">
                     <thead>
-                        <tr><th>Order</th><th>Customer</th><th>Supplier</th><th class="text-right">Total</th><th>Placed</th><th>If the supplier did deliver</th></tr>
+                        <tr><th>Order</th><th>Customer</th><th>Supplier</th><th>Why it is here</th><th class="text-right">Total</th><th>Placed</th><th>If the supplier did deliver</th></tr>
                     </thead>
                     <tbody>
                         @foreach ($parked as $order)
@@ -193,7 +203,8 @@
                                 <td><a href="{{ url($prefix . '/orders/' . $order->id . '/edit') }}">#{{ $order->id }}</a></td>
                                 <td>{{ optional($order->users)->username ?? '—' }}</td>
                                 <td>{{ $order->external_source }}</td>
-                                <td class="text-right">{{ number_format((float) $order->total_price, 2) }}</td>
+                                <td style="max-width:260px;">{{ \App\Services\Suppliers\OrdersNeedingStaff::reasonFor($order)[1] }}</td>
+                                <td class="text-right">{{ \App\Support\Money::format($order->total_price) }}</td>
                                 <td>{{ optional($order->created_at)->format('Y-m-d H:i') }}</td>
                                 <td style="min-width:260px;">
                                     <form method="post" action="{{ url($prefix . '/supplier-health/orders/' . $order->id . '/mark-delivered') }}"
@@ -271,7 +282,14 @@
                                             </form>
                                         </div>
                                     @empty
-                                        <small class="text-muted">{{ $purchase->resolver_reason ?: 'no candidates recorded' }}</small>
+                                        <small class="text-muted">
+                                            @if ($purchase->state === \App\BycelPurchase::STATE_SENT)
+                                                Sent over an hour ago and no row of the purchase report has been matched to it.
+                                                Check the Bycel app before deciding.
+                                            @else
+                                                {{ $purchase->resolver_reason ?: 'no candidates recorded' }}
+                                            @endif
+                                        </small>
                                     @endforelse
                                 </td>
                                 <td class="text-right">

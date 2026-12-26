@@ -33,6 +33,8 @@ class CustomCreditAmountTest extends TestCase
     {
         parent::setUp();
         Queue::fake();
+        // A product is sold only while its supplier is switched on.
+        config(['services.umanage.enabled' => true]);
         $this->sync();
         // Sell at cost + $0.10 so a price can never be mistaken for a cost.
         foreach (self::COSTS as $amount => $cost) {

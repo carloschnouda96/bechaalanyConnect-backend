@@ -8,6 +8,7 @@ use App\Services\Cms\AdminTwoFactorService;
 use App\Services\TwoFactor\TwoFactorThrottle;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Hash;
 
 /** An admin's own second factor: status, voluntary enrolment (when not enforced), new recovery codes. */
 class AdminTwoFactorProfileController extends Controller
@@ -35,9 +36,13 @@ class AdminTwoFactorProfileController extends Controller
     public function enrol(Request $request)
     {
         $admin = Auth::guard('admin')->user();
-        $request->validate(['code' => ['required', 'string', 'max:16']]);
+        $request->validate(['code' => ['required', 'string', 'max:16'], 'current_password' => ['required', 'string']]);
         if ($this->service->isEnrolled($admin)) {
             return back()->with('error', 'Two-factor is already on.');
+        }
+        // An open session is not enough: whoever enrols a phone here owns the account's sign-in.
+        if (! Hash::check((string) $request->input('current_password'), $admin->getAuthPassword())) {
+            return back()->with('error', 'Your current password is not correct.');
         }
         $codes = $this->service->confirm($admin, (string) $request->input('code'));
         if ($codes === null) {
@@ -59,8 +64,8 @@ class AdminTwoFactorProfileController extends Controller
             return back()->with('error', 'Too many wrong codes. Try again in a few minutes.');
         }
         // A current authenticator code, so a stolen session cannot mint new recovery codes.
-        $result = $this->service->verify($admin, (string) $request->input('code'));
-        if (! $result->ok || $result->method !== 'totp') {
+        $result = $this->service->verifyAuthenticator($admin, (string) $request->input('code'));
+        if (! $result->ok) {
             $this->throttle->recordFailure($owner, 'self');
 
             return back()->with('error', 'Enter a current code from your authenticator app.');

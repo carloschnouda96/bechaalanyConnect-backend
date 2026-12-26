@@ -373,4 +373,45 @@ class PriceMatrixTest extends TestCase
     {
         $this->get($this->url())->assertRedirect();
     }
+    // --- A typed price is the price charged (QA OM-018) -------------------------------
+
+    public function test_a_typed_price_no_percentage_can_reproduce_is_kept_exactly(): void
+    {
+        // 1100 → 1234.5 needs 12.22727…%; at 3 decimals that gives 1234.497.
+        $variation = $this->variation(1100.00);
+
+        $this->putChanges([['variation_id' => $variation->id, 'column' => 'public', 'mode' => 'price', 'value' => 1234.5]])
+            ->assertSessionHasNoErrors();
+
+        $fresh = $variation->fresh();
+        $this->assertEquals(1234.5, (float) $fresh->price, 'the customer would be charged a different price from the one typed');
+        $this->assertTrue((bool) $fresh->manual_price, 'kept as a fixed price, since no stored % yields it');
+    }
+
+    public function test_a_typed_price_a_percentage_reproduces_still_follows_cost(): void
+    {
+        $variation = $this->variation(9.00);
+
+        $this->putChanges([['variation_id' => $variation->id, 'column' => 'public', 'mode' => 'price', 'value' => 9.9]])
+            ->assertSessionHasNoErrors();
+
+        $fresh = $variation->fresh();
+        $this->assertEquals(9.9, (float) $fresh->price);
+        $this->assertEquals(10.0, (float) $fresh->profit_percentage);
+        $this->assertFalse((bool) $fresh->manual_price);
+    }
+
+    public function test_a_typed_tier_price_no_percentage_can_reproduce_is_kept_exactly(): void
+    {
+        $variation = $this->variation(1100.00);
+        $type = $this->userType();
+
+        $this->putChanges([['variation_id' => $variation->id, 'column' => (string) $type->id, 'mode' => 'price', 'value' => 1234.5]])
+            ->assertSessionHasNoErrors();
+
+        $row = $this->tierRow($variation, $type);
+        $this->assertEquals(1234.5, (float) $row->price);
+        $this->assertNull($row->profit_percentage);
+    }
+
 }

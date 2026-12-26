@@ -2,6 +2,9 @@
     The vendor form, plus what the customer asked for: `recipient_inputs` is read-only and hidden
     on the form, but for a custom credit amount it decides what the supplier is asked to send, so
     staff must see it before approving.
+
+    Also posts the version this form was opened at, so a form left open while the order changed
+    (a colleague's decision, the supplier's delivery) is refused instead of writing old values back.
 --}}
 @extends('cms::pages/cms-page/form')
 
@@ -15,4 +18,7 @@
         </div>
     @endif
     @parent
+    @if (isset($row))
+        @include('cms::pages/_partials/record-version', ['model' => \App\Order::class, 'id' => $row['id']])
+    @endif
 @endsection

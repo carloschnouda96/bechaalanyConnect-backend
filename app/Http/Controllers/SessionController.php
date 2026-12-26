@@ -144,7 +144,7 @@ class SessionController extends Controller
         $user->update($validatedData);
 
         // Reload relations so translatable fields (like user_types.title) resolve in the current locale
-        $user->loadRecentActivity()->loadMissing(['user_types.priceVariations']);
+        $user->loadRecentActivity()->loadMissing(['user_types']); // one level only: the tier's price list is not the customer's to download
 
         return response()->json(['message' => __('api.session.profile_updated'), 'user' => $user], 200);
     }
@@ -164,7 +164,8 @@ class SessionController extends Controller
 
         $validatedData = $request->validate([
             'current_password' => 'required|string',
-            'new_password' => 'required|string|min:8|different:current_password|confirmed',
+            // The rule sign-up and reset apply: "aaaaaaaa" was accepted here and refused there.
+            'new_password' => ['required', 'string', 'different:current_password', 'confirmed', \Illuminate\Validation\Rules\Password::min(8)->letters()->numbers()],
         ]);
 
         // Check if current password matches

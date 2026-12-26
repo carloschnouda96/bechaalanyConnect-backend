@@ -214,7 +214,9 @@ class SupplierHardeningTest extends TestCase
 
     public function test_a_parked_yassen_order_resolves_by_its_uuid(): void
     {
-        Http::fake(['*' => Http::response(['data' => [['order_id' => 9, 'status' => 'accept']]], 200)]);
+        // The order is for a code product, so the answer carries its code: a completed code
+        // order with nothing to hand over is held for staff (YassenCodeDeliveryTest).
+        Http::fake(['*' => Http::response(['data' => [['order_id' => 9, 'status' => 'accept', 'replay_api' => ['CODE-1']]]], 200)]);
         $connector = new YassenConnector(new YassenClient('https://yassen.test', 'token'));
         $order = $this->supplierOrder('yassen', ['external_order_uuid' => (string) Str::uuid(), 'external_order_id' => 'parked-x']);
 

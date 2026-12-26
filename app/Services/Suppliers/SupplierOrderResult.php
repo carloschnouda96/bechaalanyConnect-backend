@@ -18,6 +18,37 @@ class SupplierOrderResult
     /** An order sent with its outcome unknown. Not polled; staff resolve it in the CMS. */
     public const PARKED_ID_PREFIX = 'parked-';
 
+    /**
+     * Key in `raw` (orders.external_response) for an order held PENDING because a person has to
+     * decide it. Supplier health lists every order that carries it.
+     */
+    public const NEEDS_REVIEW = 'needs_review';
+
+    /** NEEDS_REVIEW plus the per-connector flags that came before it. */
+    public const REVIEW_KEYS = [
+        self::NEEDS_REVIEW,
+        'usharez_needs_review',
+        'umanage_needs_review',
+        'topupapp_needs_review',
+        'bycel_needs_review',
+    ];
+
+    /** Why a stored supplier response asks for a person, or null when it does not. */
+    public static function reviewReason($raw): ?string
+    {
+        if (!is_array($raw)) {
+            return null;
+        }
+
+        foreach (self::REVIEW_KEYS as $key) {
+            if (!empty($raw[$key])) {
+                return is_string($raw[$key]) ? $raw[$key] : 'needs_review';
+            }
+        }
+
+        return null;
+    }
+
     public function __construct(
         /** The supplier's order id, when one was returned. */
         public ?string $externalOrderId,

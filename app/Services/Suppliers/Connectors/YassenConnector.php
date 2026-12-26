@@ -3,8 +3,10 @@
 namespace App\Services\Suppliers\Connectors;
 
 use App\Order;
+use App\Product;
 use App\Support\PhoneNumber;
 use App\ProductsVariation;
+use App\Services\Suppliers\Contracts\ParksBeforeWrite;
 use App\Services\Suppliers\Contracts\SupplierConnector;
 use App\Services\Suppliers\SupplierApiException;
 use Illuminate\Support\Facades\Log;
@@ -26,8 +28,12 @@ use Illuminate\Support\Arr;
  * Other suppliers run the same white-label platform (identical endpoints,
  * `api-token` auth, statuses and error codes): they subclass this with their own
  * KEY, which is also their `config/services.php` block (AlloSharejleConnector).
+ *
+ * ParksBeforeWrite: the dedupe on `order_uuid` is only assumed, so a worker that dies after
+ * the purchase request left must not lead to a second one. A parked order is settled by
+ * checkOrder(), which asks the platform by uuid.
  */
-class YassenConnector implements SupplierConnector
+class YassenConnector implements SupplierConnector, ParksBeforeWrite
 {
     public const KEY = 'yassen';
 
@@ -62,23 +68,32 @@ class YassenConnector implements SupplierConnector
 
         $out = [];
         foreach ($rows as $raw) {
-            $externalId = (string) ($raw['id'] ?? '');
-            if ($externalId === '') {
-                continue;
-            }
+            try {
+                $externalId = (string) ($raw['id'] ?? '');
+                if ($externalId === '') {
+                    continue;
+                }
 
-            $out[] = new SupplierProduct(
-                externalId: $externalId,
-                name: trim((string) ($raw['name'] ?? 'Product')),
-                categoryExternalId: (string) ($raw['parent_id'] ?? ''),
-                categoryName: (string) ($raw['category_name'] ?? 'Category'),
-                categoryImage: $this->normalizeImageUrl($raw['category_img'] ?? null),
-                unitCost: (float) ($raw['price'] ?? 0),
-                available: (bool) ($raw['available'] ?? true),
-                productTypeId: $this->resolveProductTypeId($raw),
-                qtyValues: $this->normalizeQtyValues($raw['qty_values'] ?? null),
-                externalType: (string) ($raw['product_type'] ?? 'package'),
-            );
+                $out[] = new SupplierProduct(
+                    externalId: $externalId,
+                    name: trim((string) ($raw['name'] ?? 'Product')),
+                    categoryExternalId: (string) ($raw['parent_id'] ?? ''),
+                    categoryName: (string) ($raw['category_name'] ?? 'Category'),
+                    categoryImage: $this->normalizeImageUrl($raw['category_img'] ?? null),
+                    unitCost: (float) ($raw['price'] ?? 0),
+                    available: (bool) ($raw['available'] ?? true),
+                    productTypeId: $this->resolveProductTypeId($raw),
+                    qtyValues: $this->normalizeQtyValues($raw['qty_values'] ?? null),
+                    externalType: (string) ($raw['product_type'] ?? 'package'),
+                );
+            } catch (\Throwable $e) {
+                // One unreadable row (a list where a name belongs, say) must not stop the
+                // whole import: skip it and keep the rest.
+                Log::warning('Supplier catalog row skipped: it could not be read', [
+                    'source' => $this->key(),
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         return $out;
@@ -195,10 +210,15 @@ class YassenConnector implements SupplierConnector
             );
         }
 
-        return new SupplierOrderResult(
-            externalOrderId: $orderId,
-            status: $this->mapStatus($row['status'] ?? null) ?? SupplierOrderResult::PENDING,
-            raw: $response,
+        return $this->withCodes(
+            $order,
+            $variation,
+            $row,
+            new SupplierOrderResult(
+                externalOrderId: $orderId,
+                status: $this->mapStatus($row['status'] ?? null) ?? SupplierOrderResult::PENDING,
+                raw: $response,
+            )
         );
     }
 
@@ -210,11 +230,72 @@ class YassenConnector implements SupplierConnector
         $response = $this->client->checkOrder((string) $reference, $byUuid);
         $row = $this->extractOrderRow($response);
 
-        return new SupplierOrderResult(
-            externalOrderId: $order->external_order_id,
-            status: $this->mapStatus($row['status'] ?? null) ?? ($order->external_status ?: SupplierOrderResult::PENDING),
-            raw: $response,
+        return $this->withCodes(
+            $order,
+            $order->product_variation,
+            $row,
+            new SupplierOrderResult(
+                externalOrderId: $order->external_order_id,
+                status: $this->mapStatus($row['status'] ?? null) ?? ($order->external_status ?: SupplierOrderResult::PENDING),
+                raw: $response,
+            )
         );
+    }
+
+    /**
+     * A code product (a voucher, a gift card) is delivered as text in `replay_api`. It is written
+     * to orders.code, the only place the customer and the reseller API read a code from: before,
+     * the order was charged and called complete while the code stayed in the raw reply, which
+     * only staff can see. A completed code order with nothing readable is held for staff
+     * instead of being announced as delivered.
+     */
+    private function withCodes(Order $order, ?ProductsVariation $variation, array $row, SupplierOrderResult $result): SupplierOrderResult
+    {
+        if ($result->status !== SupplierOrderResult::COMPLETED
+            || (int) optional($variation?->product)->product_type_id !== Product::TYPE_CODE) {
+            return $result;
+        }
+
+        $html = self::codesHtml($row);
+
+        if ($html === null) {
+            // Held for a person. The engine logs the critical the first time the flag appears.
+            return new SupplierOrderResult(
+                externalOrderId: $result->externalOrderId,
+                status: SupplierOrderResult::PENDING,
+                raw: [SupplierOrderResult::NEEDS_REVIEW => 'completed_without_code'] + $result->raw,
+            );
+        }
+
+        $order->code = $html;
+
+        return $result;
+    }
+
+    /**
+     * `replay_api` as `<ul><li>` (the shape order-codes.tsx and the reseller API parse), or null
+     * when it holds no text. Seen as a list of `{"replay": [..]}` objects; a bare string and a
+     * flat list are accepted too.
+     */
+    public static function codesHtml(array $row): ?string
+    {
+        $codes = [];
+        $collect = function ($value) use (&$collect, &$codes) {
+            if (is_array($value)) {
+                foreach ($value as $inner) {
+                    $collect($inner);
+                }
+            } elseif (is_scalar($value) && !is_bool($value) && trim((string) $value) !== '') {
+                $codes[] = trim((string) $value);
+            }
+        };
+        $collect($row['replay_api'] ?? null);
+
+        $codes = array_values(array_unique($codes));
+
+        return $codes === []
+            ? null
+            : '<ul>' . implode('', array_map(fn ($code) => '<li>' . e($code) . '</li>', $codes)) . '</ul>';
     }
 
     public function balance(): ?float

@@ -10,6 +10,7 @@ use App\Services\TwoFactor\TwoFactorNotifier;
 use App\Services\TwoFactor\TwoFactorThrottle;
 use App\Services\TwoFactor\VerificationResult;
 use App\Support\ClientIp;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 
 /**
@@ -34,34 +35,48 @@ class TwoFactorChallengeController extends Controller
             'remember_device' => ['nullable', 'boolean'],
         ]);
 
-        $context = $challenges->peek($data['challenge']);
-        if (!$context) {
-            return response()->json(['message' => __('auth.two_factor_expired'), 'code' => 'two_factor_expired'], 401);
-        }
+        try {
+            $outcome = $challenges->oneAtATime($data['challenge'], function () use ($data, $request, $challenges, $twoFactor, $throttle, $notifier) {
+                $context = $challenges->peek($data['challenge']);
+                if (!$context) {
+                    return response()->json(['message' => __('auth.two_factor_expired'), 'code' => 'two_factor_expired'], 401);
+                }
 
-        $owner = 'user:' . $context['user_id'];
-        $source = ClientIp::of($request);
-        if ($throttle->tooMany($owner, $source)) {
+                $owner = 'user:' . $context['user_id'];
+                $source = ClientIp::of($request);
+                if ($throttle->tooMany($owner, $source)) {
+                    return response()->json(['message' => __('auth.two_factor_throttled'), 'code' => 'two_factor_throttled'], 429);
+                }
+
+                $user = User::find($context['user_id']);
+                if (!$user || !$user->email_verified) {
+                    $challenges->consume($data['challenge']);
+
+                    return response()->json(['message' => __('auth.two_factor_expired'), 'code' => 'two_factor_expired'], 401);
+                }
+
+                $result = $twoFactor->verify($user, $data['code']);
+                if (!$result->ok) {
+                    $throttle->recordFailure($owner, $source, fn () => $notifier->manyFailures($user));
+                    $left = $challenges->recordFailure($data['challenge']);
+                    if ($left === 0) {
+                        return response()->json(['message' => __('auth.two_factor_expired'), 'code' => 'two_factor_expired'], 401);
+                    }
+
+                    return response()->json(['message' => __('auth.two_factor_invalid'), 'code' => 'two_factor_invalid', 'attempts_left' => $left], 422);
+                }
+
+                return [$context, $user, $result];
+            });
+        } catch (LockTimeoutException $e) {
             return response()->json(['message' => __('auth.two_factor_throttled'), 'code' => 'two_factor_throttled'], 429);
         }
-
-        $user = User::find($context['user_id']);
-        if (!$user || !$user->email_verified) {
-            $challenges->consume($data['challenge']);
-
-            return response()->json(['message' => __('auth.two_factor_expired'), 'code' => 'two_factor_expired'], 401);
+        if ($outcome instanceof \Symfony\Component\HttpFoundation\Response) {
+            return $outcome;
         }
-
-        $result = $twoFactor->verify($user, $data['code']);
-        if (!$result->ok) {
-            $throttle->recordFailure($owner, $source, fn () => $notifier->manyFailures($user));
-            $left = $challenges->recordFailure($data['challenge']);
-            if ($left === 0) {
-                return response()->json(['message' => __('auth.two_factor_expired'), 'code' => 'two_factor_expired'], 401);
-            }
-
-            return response()->json(['message' => __('auth.two_factor_invalid'), 'code' => 'two_factor_invalid', 'attempts_left' => $left], 422);
-        }
+        [$context, $user, $result] = $outcome;
+        $owner = 'user:' . $context['user_id'];
+        $source = ClientIp::of($request);
 
         // Single use: a second tab finishing the same challenge loses here.
         if (!$challenges->consume($data['challenge'])) {

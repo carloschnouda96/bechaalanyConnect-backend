@@ -13,8 +13,8 @@ use App\ProductsVariation;
 use App\Services\Catalog\CatalogAudience;
 use App\Services\Credits\CreditLedger;
 use App\Services\Suppliers\SupplierOrderFulfillment;
+use App\Support\AfterResponse;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 
 /**
@@ -46,6 +46,8 @@ class OrderPlacement
         // other check — the stock or the price may have changed since, and the
         // caller is asking "what happened to my order", not placing a new one.
         if ($clientOrderId !== null && ($existing = $this->findByClientOrderId($user, $clientOrderId))) {
+            $this->refuseDifferentContents($existing, $input);
+
             return new PlacedOrder($existing, false);
         }
 
@@ -66,6 +68,12 @@ class OrderPlacement
             ->find($input['product_variation_id']);
 
         if (!$variation) {
+            throw new OrderPlacementException('product_unavailable', __('api.orders.unavailable'), 422);
+        }
+
+        // Its supplier is switched off, so the order could never be sent: refused before the
+        // debit rather than charged and left waiting.
+        if (SupplierOrderFulfillment::supplierIsOff($variation)) {
             throw new OrderPlacementException('product_unavailable', __('api.orders.unavailable'), 422);
         }
 
@@ -135,6 +143,8 @@ class OrderPlacement
             // client_order_id serialise here, and the second sees the first's
             // order. The UNIQUE (users_id, client_order_id) index is the backstop.
             if ($clientOrderId !== null && ($existing = $this->findByClientOrderId($lockedUser, $clientOrderId))) {
+                $this->refuseDifferentContents($existing, $input);
+
                 return null;
             }
 
@@ -178,6 +188,11 @@ class OrderPlacement
             // Credits are debited below for exactly this status, so the ledger and
             // the order agree from the moment it is created.
             $order->credits_applied_status = $status;
+            // Set now, as the CMS approval does: it is what puts an order whose job is lost
+            // (worker down, queue cleared) on the Supplier health list.
+            if ($status === Order::STATUS_APPROVED) {
+                $order->external_source = SupplierOrderFulfillment::sourceOf($order);
+            }
             $order->save();
 
             // Through the ledger rather than `$lockedUser->credits_balance -= …`.
@@ -221,7 +236,7 @@ class OrderPlacement
 
         // After commit: the supplier call must never sit inside the money transaction.
         if ((int) $order->statuses_id === Order::STATUS_APPROVED) {
-            FulfillSupplierOrderJob::dispatch($order->id);
+            FulfillSupplierOrderJob::dispatchSafely((int) $order->id);
         } else {
             $this->notifyAdmin($order);
         }
@@ -270,6 +285,65 @@ class OrderPlacement
         return $unitPrice;
     }
 
+    /**
+     * A reference seen before is a retry only when it asks for the same thing. With another
+     * product or quantity it is a second order under a used reference; answering 200 with the
+     * first one told the caller it had been placed.
+     */
+    private function refuseDifferentContents(Order $existing, array $input): void
+    {
+        $sameVariation = (int) $existing->product_variation_id === (int) ($input['product_variation_id'] ?? 0);
+        $sameQuantity = !array_key_exists('quantity', $input) || (int) $existing->quantity === (int) $input['quantity'];
+
+        if (!$sameVariation || !$sameQuantity || !$this->sameRecipient($existing, $input)) {
+            throw new OrderPlacementException('client_order_id_conflict', __('api.orders.client_order_id_conflict'), 409, [
+                'order_id' => $existing->id,
+            ]);
+        }
+    }
+
+    /**
+     * Whether a repeat names the recipient and the typed amount the first order was placed for.
+     * A custom amount always has quantity 1, so the amount is the only thing that tells a $3
+     * top-up from a $1 one; another phone number is another order just the same.
+     *
+     * Compared as stored (normalised), and only on the inputs both sides carry, so a repeat
+     * stays a repeat when the supplier has since changed what the product asks for.
+     */
+    private function sameRecipient(Order $existing, array $input): bool
+    {
+        $variation = ProductsVariation::find($existing->product_variation_id);
+        if (!$variation) {
+            return true;
+        }
+
+        try {
+            $resolved = RecipientInputs::resolve($variation, $input);
+        } catch (OrderPlacementException $e) {
+            // What was accepted then may be refused by a newer rule; the first order stands.
+            return true;
+        }
+
+        // The two columns, then the snapshot of everything the checkout asked for (an order
+        // from before the snapshot has only the columns).
+        $stored = array_filter([
+            'recipient_user' => $existing->recipient_user,
+            'recipient_phone_number' => $existing->recipient_phone_number,
+        ], fn ($value) => filled($value));
+        foreach (is_array($existing->recipient_inputs) ? $existing->recipient_inputs : [] as $row) {
+            $stored[(string) ($row['key'] ?? '')] = (string) ($row['value'] ?? '');
+        }
+
+        foreach ($resolved['snapshot'] as $row) {
+            $key = (string) $row['key'];
+            if (array_key_exists($key, $stored) && (string) $stored[$key] !== (string) $row['value']) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private function findByClientOrderId(User $user, string $clientOrderId): ?Order
     {
         // withTrashed: an admin soft-deleting the order must not let a retry
@@ -288,19 +362,15 @@ class OrderPlacement
         }
 
         $requestedLocale = app()->getLocale();
+        $subject = __('emails.subjects.new_order');
 
-        try {
-            Mail::send('emails.order-request', compact('order', 'requestedLocale'), function ($message) use ($adminEmail) {
-                $message->to($adminEmail)->subject(__('emails.subjects.new_order'));
+        // After the reply, never inside the request: the order is committed and the customer is
+        // already debited, and a slow mail server made the storefront give up and the customer
+        // try again, which bought a second time.
+        AfterResponse::run(function () use ($order, $requestedLocale, $adminEmail, $subject) {
+            Mail::send('emails.order-request', compact('order', 'requestedLocale'), function ($message) use ($adminEmail, $subject) {
+                $message->to($adminEmail)->subject($subject);
             });
-        } catch (\Throwable $e) {
-            // The order is committed and the user is already debited. An SMTP
-            // failure must not surface as "order failed" — that would push the
-            // user to retry and pay twice. Logged for the admin instead.
-            Log::error('Order notification email failed', [
-                'order_id' => $order->id,
-                'exception' => $e,
-            ]);
-        }
+        }, 'Order notification email failed', ['order_id' => $order->id]);
     }
 }

@@ -5,6 +5,7 @@ namespace App\Services\Orders;
 use App\Http\Controllers\NotificationController;
 use App\Jobs\SendOrderOutcomeMailJob;
 use App\Models\User;
+use App\CreditLedgerEntry;
 use App\Order;
 use App\OrderCustomerNotification;
 use App\Services\Reseller\OrderWebhooks;
@@ -96,7 +97,20 @@ class OrderOutcomeNotifier
             ->where('kind', OrderCustomerNotification::KIND_REJECTED)
             ->count();
 
-        $number = $kind === OrderCustomerNotification::KIND_REJECTED ? $rejections + 1 : $rejections;
+        $number = $rejections;
+
+        if ($kind === OrderCustomerNotification::KIND_REJECTED) {
+            // One notice per real rejection, however many times this is called for it. Each
+            // rejection that gave the money back wrote one refund to the ledger, so while the
+            // refunds do not outnumber the notices, this rejection already has its row.
+            $refunds = CreditLedgerEntry::where('source_type', Order::class)
+                ->where('source_id', $order->id)
+                ->whereIn('reason', [CreditLedgerEntry::REASON_ORDER_REFUND, CreditLedgerEntry::REASON_SUPPLIER_REFUND])
+                ->count();
+
+            $number = $rejections > 0 && $refunds <= $rejections ? $rejections : $rejections + 1;
+        }
+
         $key = "order:{$order->id}:{$kind}:{$number}";
 
         try {

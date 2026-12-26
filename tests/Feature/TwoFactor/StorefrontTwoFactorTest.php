@@ -105,6 +105,37 @@ class StorefrontTwoFactorTest extends TestCase
             ->assertStatus(401)->assertJson(['code' => 'two_factor_expired']);
     }
 
+    /** Codes for one challenge are checked one at a time, so guesses sent together share one count. */
+    public function test_a_code_is_not_checked_while_another_check_of_the_same_challenge_runs(): void
+    {
+        config(['services.two_factor.challenge_lock_wait' => 0]);
+        [$user, $secret] = $this->enabled();
+        $challenge = $this->login($user)->json('challenge');
+        $store = app(ChallengeStore::class);
+
+        $lock = Cache::lock($store->lockName($challenge), 30);
+        $this->assertTrue($lock->get());
+        try {
+            $this->postJson('/api/en/two-factor/challenge', ['challenge' => $challenge, 'code' => '000000'])->assertStatus(429);
+        } finally {
+            $lock->release();
+        }
+
+        $this->assertSame(0, $store->peek($challenge)['attempts'], 'a guess was checked while another check held the challenge');
+    }
+
+    public function test_a_wrong_code_does_not_give_the_challenge_more_time(): void
+    {
+        [$user, $secret] = $this->enabled();
+        $challenge = $this->login($user)->json('challenge');
+
+        $this->travel(9)->minutes();
+        $this->postJson('/api/en/two-factor/challenge', ['challenge' => $challenge, 'code' => '000000'])->assertStatus(422);
+        $this->travel(2)->minutes();
+
+        $this->assertNull(app(ChallengeStore::class)->peek($challenge));
+    }
+
     public function test_wrong_codes_never_spend_the_password_failure_budget(): void
     {
         [$user] = $this->enabled();

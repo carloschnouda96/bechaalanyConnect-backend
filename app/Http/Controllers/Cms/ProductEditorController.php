@@ -177,8 +177,12 @@ class ProductEditorController extends Controller
             // derives the price from cost.
             // 'price' = the admin typed the selling price: store the % that yields it
             // (cost is required here and 0 is refused below, so there is always one).
-            if ($data['pricing_mode'] === 'price' && $cost > 0) {
-                $variation->profit_percentage = VariationPricing::percentFor($value, $cost);
+            $typedAsPercent = $data['pricing_mode'] === 'price' && $cost > 0
+                ? VariationPricing::exactPercentFor($value, $cost)
+                : null;
+
+            if ($typedAsPercent !== null) {
+                $variation->profit_percentage = $typedAsPercent;
             } elseif (in_array($data['pricing_mode'], ['fixed', 'price'], true)) {
                 $variation->price = $value;
                 $variation->manual_price = true;

@@ -7,12 +7,14 @@ use App\CreditsTransfer;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\NotificationController;
 use App\Models\User;
+use App\Services\Credits\BalanceLimitException;
 use App\Services\Credits\CreditLedger;
 use App\Services\Credits\DuplicateLedgerEntryException;
 use App\Services\Credits\InsufficientCreditsException;
 use App\Services\Credits\StatusChangeOutcome;
 use App\Services\Credits\StatusChangeRefusedException;
 use App\Support\CmsDraftFlag;
+use App\Support\CmsRecordVersion;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -90,8 +92,25 @@ class CreditsController extends Controller
         // The vendor's draft flag skips its validation and nulls any field left out.
         CmsDraftFlag::strip($request);
 
+        $before = null;
+
         // Held through the vendor save, so a settled row cannot change under this check.
-        $redirect = DB::transaction(function () use ($request, $id) {
+        $redirect = DB::transaction(function () use ($request, $id, &$before) {
+            // A form opened before a colleague decided would write the old status back and
+            // reverse their decision.
+            $current = CreditsTransfer::withoutGlobalScope('cms_draft_flag')->whereKey($id)->lockForUpdate()->first();
+            if ($current && CmsRecordVersion::isStale($request->input(CmsRecordVersion::FIELD), $current)) {
+                throw ValidationException::withMessages([CmsRecordVersion::FIELD => [CmsRecordVersion::MESSAGE]]);
+            }
+
+            $before = $current ? (int) $current->statuses_id : null;
+
+            // The customer list on the form leaves out deleted accounts, so the form of such
+            // a top-up posts no owner and could not be saved at all, not even to reject it.
+            if ($current && !$request->filled('users_id')) {
+                $request->merge(['users_id' => $current->users_id]);
+            }
+
             $this->protectSettledTransfer($request, (int) $id);
 
             return $this->cmsPageController->update($request, $id, 'credits-transfer', 'App\CreditsTransfer', self::class);
@@ -102,9 +121,19 @@ class CreditsController extends Controller
         } catch (InsufficientCreditsException|StatusChangeRefusedException $e) {
             CreditsTransfer::withoutGlobalScope('cms_draft_flag')
                 ->where('id', $id)
-                ->update(['statuses_id' => $e->revertTo]);
+                // Back to what the ledger reflects now, not to a value read before the refusal:
+                // a colleague's decision can have settled in between.
+                ->update(['statuses_id' => DB::raw('COALESCE(credits_applied_status, ' . (int) $e->revertTo . ')')]);
 
             throw ValidationException::withMessages(['statuses_id' => [$e->getMessage()]]);
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            // Anything else. The status was already saved, so left alone the top-up would
+            // read Approved with nothing credited.
+            $this->undoFailedStatus((int) $id, $before, $e);
+
+            throw ValidationException::withMessages(['statuses_id' => [self::UNEXPECTED]]);
         }
 
         // Notification and email happen only when the money actually moved, and only
@@ -116,6 +145,18 @@ class CreditsController extends Controller
         }
 
         return $redirect;
+    }
+
+    private const UNEXPECTED = 'The status could not be changed because of an unexpected error. Nothing was credited or taken back. Try again, and report it if it happens again.';
+
+    /** Put the status back to what the ledger reflects after an error nobody planned for. */
+    private function undoFailedStatus(int $id, ?int $before, \Throwable $e): void
+    {
+        Log::error('Top-up status change failed; status put back', ['transfer_id' => $id, 'exception' => $e]);
+
+        CreditsTransfer::withoutGlobalScope('cms_draft_flag')
+            ->where('id', $id)
+            ->update(['statuses_id' => DB::raw('COALESCE(credits_applied_status, ' . (int) ($before ?? CreditsTransfer::STATUS_PENDING) . ')')]);
     }
 
     /**
@@ -196,6 +237,7 @@ class CreditsController extends Controller
                 continue;
             }
 
+            $before = (int) $transfer->statuses_id;
             $transfer->statuses_id = $status;
             $transfer->saveQuietly();
 
@@ -210,9 +252,17 @@ class CreditsController extends Controller
             } catch (InsufficientCreditsException|StatusChangeRefusedException $e) {
                 CreditsTransfer::withoutGlobalScope('cms_draft_flag')
                     ->where('id', $id)
-                    ->update(['statuses_id' => $e->revertTo]);
+                    // Back to what the ledger reflects now, not to a value read before the refusal:
+                // a colleague's decision can have settled in between.
+                ->update(['statuses_id' => DB::raw('COALESCE(credits_applied_status, ' . (int) $e->revertTo . ')')]);
 
                 $failures[] = "#{$id}: " . $e->getMessage();
+            } catch (\Throwable $e) {
+                // One row that cannot be settled must not stop the run half way, with the
+                // rows before it credited and their customers told nothing.
+                $this->undoFailedStatus((int) $id, $before, $e);
+
+                $failures[] = "#{$id}: " . self::UNEXPECTED;
             }
         }
 
@@ -313,6 +363,10 @@ class CreditsController extends Controller
                         (float) $user->credits_balance,
                         abs($delta)
                     );
+                }
+
+                if (CreditLedger::exceedsLimit($user, $delta)) {
+                    throw new StatusChangeRefusedException($applied, (new BalanceLimitException())->getMessage());
                 }
 
                 if ($delta !== 0.0) {

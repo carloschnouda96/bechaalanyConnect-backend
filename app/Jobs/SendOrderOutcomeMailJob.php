@@ -83,6 +83,13 @@ class SendOrderOutcomeMailJob implements ShouldQueue
                 function ($message) use ($user, $subjectKey) {
                     $message->to($user->email)->subject(__($subjectKey));
                 });
+        } catch (\Throwable $e) {
+            // Give the lease back before the queue retries. The first retry comes after 60 s and
+            // the lease lasts two minutes, so a retry that met it returned as if the mail had
+            // gone, and one temporary mail error lost the message for good.
+            OrderCustomerNotification::where('id', $row->id)->whereNull('mailed_at')->update(['sending_until' => null]);
+
+            throw $e;
         } finally {
             App::setLocale($previousLocale);
         }

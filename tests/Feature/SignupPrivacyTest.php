@@ -504,6 +504,26 @@ class SignupPrivacyTest extends TestCase
         $this->assertTrue(Hash::check(self::PASSWORD, $user->password));
     }
 
+    /** Codes for one address are checked one at a time, so guesses sent together share one count. */
+    public function test_a_signup_code_is_not_checked_while_another_check_for_that_address_runs(): void
+    {
+        config(['services.auth.verify_lock_wait' => 0]);
+        $email = $this->address();
+        $handle = $this->register($email)->json('verification_token');
+        $attempts = 'verify-email:attempts:' . sha1($email);
+
+        $lock = Cache::lock($attempts . ':lock', 30);
+        $this->assertTrue($lock->get());
+        try {
+            $this->verify(['email' => $email, 'token' => $handle, 'code' => '000000'])
+                ->assertStatus(429)->assertJsonPath('code', 'verification_locked');
+        } finally {
+            $lock->release();
+        }
+
+        $this->assertSame(0, (int) Cache::get($attempts, 0), 'a guess was checked while another check held the address');
+    }
+
     public function test_an_array_password_on_login_is_a_validation_error(): void
     {
         $this->postJson('/api/en/login', ['email' => $this->address(), 'password' => ['x']])->assertStatus(422);

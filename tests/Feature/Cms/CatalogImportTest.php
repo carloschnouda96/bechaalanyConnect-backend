@@ -325,6 +325,74 @@ class CatalogImportTest extends TestCase
         $this->get('/' . config('hellotree.cms_route_prefix') . '/catalog-import')->assertRedirect();
     }
 
+    public static function badNumbers(): array
+    {
+        return [
+            'a thousands separator, as Excel writes it' => ['price', '1,250.00'],
+            'a currency sign' => ['price', '$1250'],
+            'words' => ['price', 'abc'],
+            'a negative price' => ['price', '-5'],
+            'a negative cost' => ['cost_price', '-1'],
+            'a profit that is not a number' => ['profit_percentage', '10%'],
+            'a decimal comma' => ['price', '12,5'],
+        ];
+    }
+
+    /** "1,250.00" was read as 1 and sold for $1; "$1250" and "abc" were read as 0. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('badNumbers')]
+    public function test_a_cell_that_is_not_a_plain_number_is_refused_and_changes_nothing(string $column, string $value): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory, 1250.00);
+
+        $rows = $this->parse($this->csv([$this->rowFor($product, $variation, [$column => $value])]));
+
+        $plan = (new CatalogImporter())->plan($rows);
+        $this->assertSame(CatalogImporter::ERROR, $plan[0]['action']);
+        $this->assertStringContainsString($column, (string) $plan[0]['reason']);
+
+        (new CatalogImporter())->apply($rows);
+        $this->assertEquals(1250.00, (float) $variation->fresh()->price);
+    }
+
+    /** The forms allow a profit of -100 to 10000, and the export writes what they stored. */
+    public function test_an_export_with_a_negative_profit_re_imports_unchanged(): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory);
+        $variation->forceFill(['cost_price' => 10, 'profit_percentage' => -5])->save();
+        $variation = $variation->fresh();
+
+        // As the export writes the cell.
+        $rows = $this->parse($this->csv([$this->rowFor($product, $variation, ['profit_percentage' => '-5.000'])]));
+
+        $plan = (new CatalogImporter())->plan($rows);
+        $this->assertSame(CatalogImporter::UNCHANGED, $plan[0]['action'], (string) ($plan[0]['reason'] ?? ''));
+    }
+
+    public function test_a_profit_outside_what_the_forms_allow_is_refused(): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory);
+
+        foreach (['-101', '10001'] as $value) {
+            $rows = $this->parse($this->csv([$this->rowFor($product, $variation, ['profit_percentage' => $value])]));
+            $plan = (new CatalogImporter())->plan($rows);
+            $this->assertSame(CatalogImporter::ERROR, $plan[0]['action'], $value);
+            $this->assertStringContainsString('profit_percentage', (string) $plan[0]['reason']);
+        }
+    }
+
+    public function test_a_plain_number_with_decimals_is_still_imported(): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory);
+
+        $rows = $this->parse($this->csv([$this->rowFor($product, $variation, ['price' => ' 1250.5 '])]));
+
+        $this->assertSame(CatalogImporter::UPDATE, (new CatalogImporter())->plan($rows)[0]['action']);
+    }
+
     public function test_a_slug_that_is_not_url_safe_is_refused(): void
     {
         $subcategory = $this->subcategory();

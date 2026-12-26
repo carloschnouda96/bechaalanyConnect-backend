@@ -89,7 +89,7 @@ CREATE TABLE `admins` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `admins_email_unique` (`email`),
   KEY `admins_admin_role_id_foreign` (`admin_role_id`),
-  CONSTRAINT `admins_admin_role_id_foreign` FOREIGN KEY (`admin_role_id`) REFERENCES `admin_roles` (`id`) ON DELETE CASCADE
+  CONSTRAINT `admins_admin_role_id_foreign` FOREIGN KEY (`admin_role_id`) REFERENCES `admin_roles` (`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `api_keys`;
@@ -236,6 +236,7 @@ DROP TABLE IF EXISTS `cms_logs`;
 CREATE TABLE `cms_logs` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `admin_id` int(10) unsigned NOT NULL,
+  `admin_email` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `cms_page_id` int(10) unsigned NOT NULL,
   `record_id` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `action` varchar(191) COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -244,7 +245,6 @@ CREATE TABLE `cms_logs` (
   PRIMARY KEY (`id`),
   KEY `cms_logs_admin_id_foreign` (`admin_id`),
   KEY `cms_logs_cms_page_id_foreign` (`cms_page_id`),
-  CONSTRAINT `cms_logs_admin_id_foreign` FOREIGN KEY (`admin_id`) REFERENCES `admins` (`id`) ON DELETE CASCADE,
   CONSTRAINT `cms_logs_cms_page_id_foreign` FOREIGN KEY (`cms_page_id`) REFERENCES `cms_pages` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -912,9 +912,10 @@ CREATE TABLE `orders` (
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   `deleted_at` timestamp NULL DEFAULT NULL,
-  `client_order_id` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `client_order_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,
   `source` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT 'storefront',
   `last_polled_at` timestamp NULL DEFAULT NULL,
+  `supplier_sent_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE KEY `orders_external_order_uuid_unique` (`external_order_uuid`),
   UNIQUE KEY `orders_user_client_order_unique` (`users_id`,`client_order_id`),

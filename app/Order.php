@@ -67,7 +67,11 @@ class Order extends Model
         'external_order_id',
         'external_status',
         'last_polled_at',
+        'supplier_sent_at',
         'cms_draft_flag',
+        // What the order cost us. Beside total_price it gives the margin on every order.
+        'cost_total',
+        'cost_source',
     ];
 
     /**
@@ -84,7 +88,96 @@ class Order extends Model
             $array['code'] = null;
         }
 
+        // What the customer may be told. `statuses_id` alone cannot say it: an approved supplier
+        // order has only been handed to the supplier, and the storefront showed it as Delivered.
+        $array['delivery_status'] = $this->deliveryStatus();
+
         return $array;
+    }
+
+    public const DELIVERY_PENDING = 'pending';       // waiting for staff
+    public const DELIVERY_PROCESSING = 'processing'; // approved, the supplier has not delivered yet
+    public const DELIVERY_DELIVERED = 'delivered';
+    public const DELIVERY_REJECTED = 'rejected';
+
+    /**
+     * Where the order really stands for the customer. One definition, shared by the storefront
+     * payload and the reseller API (OrderPresenter), so they cannot disagree.
+     */
+    public function deliveryStatus(): string
+    {
+        $status = (int) $this->statuses_id;
+
+        if ($status === self::STATUS_REJECTED) {
+            return self::DELIVERY_REJECTED;
+        }
+        if ($status !== self::STATUS_APPROVED) {
+            return self::DELIVERY_PENDING;
+        }
+
+        return $this->awaitsSupplier() ? self::DELIVERY_PROCESSING : self::DELIVERY_DELIVERED;
+    }
+
+    /**
+     * An approved order a supplier still has to deliver. A manual product is delivered by the
+     * approval itself; a supplier order when the supplier reports it, staff mark it delivered,
+     * or a Bycel purchase is assigned (all of which set external_status to completed).
+     */
+    public function awaitsSupplier(): bool
+    {
+        if ((int) $this->statuses_id !== self::STATUS_APPROVED
+            || $this->external_status === \App\Services\Suppliers\SupplierOrderResult::COMPLETED) {
+            return false;
+        }
+
+        if (filled($this->external_source) || filled($this->external_order_id)) {
+            return true;
+        }
+
+        // Approved but not sent yet: the product decides.
+        $variation = $this->relationLoaded('product_variation')
+            ? $this->product_variation
+            : ProductsVariation::withoutGlobalScope('cms_draft_flag')->find($this->product_variation_id);
+
+        if (!$variation || blank($variation->external_id)) {
+            return false;
+        }
+
+        $source = $variation->external_source ?: (
+            $variation->relationLoaded('product')
+                ? optional($variation->product)->external_source
+                : Product::withoutGlobalScope('cms_draft_flag')->whereKey($variation->product_id)->value('external_source')
+        );
+
+        return filled($source) && in_array($source, \App\Services\Suppliers\SupplierRegistry::keys(), true);
+    }
+
+    /** The SQL form of awaitsSupplier(): paid, approved, and the supplier has not delivered. */
+    public function scopeAwaitingSupplier(Builder $query): Builder
+    {
+        $sources = \App\Services\Suppliers\SupplierRegistry::keys();
+
+        return $query
+            ->where('orders.statuses_id', self::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('orders.external_status')
+                ->orWhere('orders.external_status', '!=', \App\Services\Suppliers\SupplierOrderResult::COMPLETED))
+            ->where(fn ($q) => $q
+                ->where(fn ($s) => $s->whereNotNull('orders.external_source')->where('orders.external_source', '!=', ''))
+                ->orWhere(fn ($s) => $s->whereNotNull('orders.external_order_id')->where('orders.external_order_id', '!=', ''))
+                ->orWhereExists(fn ($sub) => $sub->selectRaw('1')
+                    ->from('products_variations as pv')
+                    ->leftJoin('products as p', 'p.id', '=', 'pv.product_id')
+                    ->whereColumn('pv.id', 'orders.product_variation_id')
+                    ->whereNotNull('pv.external_id')->where('pv.external_id', '!=', '')
+                    ->whereIn(\Illuminate\Support\Facades\DB::raw("COALESCE(NULLIF(pv.external_source, ''), p.external_source)"), $sources)));
+    }
+
+    /** Approved and in the customer's hands: the opposite of scopeAwaitingSupplier(). */
+    public function scopeDelivered(Builder $query): Builder
+    {
+        return $query
+            ->where('orders.statuses_id', self::STATUS_APPROVED)
+            ->whereNotIn('orders.id', self::query()->withTrashed()->withoutGlobalScope('cms_draft_flag')->awaitingSupplier()->select('orders.id'));
     }
 
     /*
@@ -115,6 +208,18 @@ class Order extends Model
         }
 
         return (int) $this->quantity;
+    }
+
+    /**
+     * Approved, with no supplier order behind it and not delivered by hand. An order staff
+     * marked delivered has no supplier id either, and stayed on the "never sent" list and in
+     * its counts for good.
+     */
+    public function scopeNeverSentToSupplier($query)
+    {
+        return $query->where('statuses_id', self::STATUS_APPROVED)
+            ->whereNull('external_order_id')
+            ->where(fn ($q) => $q->whereNull('external_status')->orWhere('external_status', '!=', 'completed'));
     }
 
     /* End custom functions */

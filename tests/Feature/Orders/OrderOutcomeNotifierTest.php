@@ -78,7 +78,9 @@ class OrderOutcomeNotifierTest extends TestCase
 
     private function supplierOrder(int $status = Order::STATUS_APPROVED, array $extra = []): Order
     {
-        $variation = $this->createVariation(10);
+        // A panel service is a direct recharge, not a code product (a code product that
+        // completes with no code is held for staff instead of being announced).
+        $variation = $this->createVariation(10, \App\Product::TYPE_USER_ID);
         $variation->forceFill(['external_id' => '1', 'external_source' => '1xpanel'])->save();
 
         return Order::create($extra + [

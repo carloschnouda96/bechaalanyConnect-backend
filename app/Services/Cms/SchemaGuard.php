@@ -97,19 +97,26 @@ class SchemaGuard
             $haveNull = $live->IS_NULLABLE === 'YES';
             $haveDefault = self::comparableDefault($live->COLUMN_DEFAULT, $this->isMariaDb());
 
+            // Only columns that name a collation are held to one.
+            $wantCollation = $spec['collation'] ?? null;
+
             $matches = $haveType === $wantType
                 && $haveNull === $wantNull
-                && (string) $haveDefault === (string) $wantDefault;
+                && (string) $haveDefault === (string) $wantDefault
+                && ($wantCollation === null || $live->COLLATION_NAME === $wantCollation);
 
             if ($matches) {
                 continue;
             }
 
             $sql = sprintf(
-                'ALTER TABLE `%s` MODIFY COLUMN `%s` %s %s%s',
+                'ALTER TABLE `%s` MODIFY COLUMN `%s` %s%s %s%s',
                 $table,
                 $column,
                 $spec['type'],
+                $wantCollation === null
+                    ? ''
+                    : ' CHARACTER SET ' . strtok($wantCollation, '_') . ' COLLATE ' . preg_replace('/[^a-z0-9_]/i', '', $wantCollation),
                 $wantNull ? 'NULL' : 'NOT NULL',
                 $wantDefault === null
                     ? ($wantNull ? ' DEFAULT NULL' : '')
@@ -175,7 +182,7 @@ class SchemaGuard
     private function liveColumn(string $table, string $column): ?object
     {
         return DB::selectOne(
-            'SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+            'SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLLATION_NAME
                FROM information_schema.COLUMNS
               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
             [$table, $column]

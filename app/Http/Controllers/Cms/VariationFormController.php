@@ -160,11 +160,16 @@ class VariationFormController extends Controller
         if ($mode === 'price') {
             $cost = VariationPricing::costOf($variation);
 
-            if ($cost !== null && $cost > 0) {
-                $this->pricing->applyPublic($variation, 'percent', VariationPricing::percentFor((float) $request->input('price'), $cost));
+            $percentage = $cost !== null && $cost > 0
+                ? VariationPricing::exactPercentFor((float) $request->input('price'), $cost)
+                : null;
+
+            if ($percentage !== null) {
+                $this->pricing->applyPublic($variation, 'percent', $percentage);
 
                 return;
             }
+            // No cost, or no percentage gives exactly this price: keep the price as typed.
             $mode = 'fixed';
         }
 

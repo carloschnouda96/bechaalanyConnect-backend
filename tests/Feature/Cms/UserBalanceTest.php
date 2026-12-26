@@ -160,7 +160,8 @@ class UserBalanceTest extends TestCase
 
         $this->adjust($admin, $user, ['reason' => ''])->assertSessionHasErrors('reason');
         $this->adjust($admin, $user, ['amount' => '0'])->assertSessionHasErrors('amount');
-        $this->adjust($admin, $user, ['amount' => '1.005'])->assertSessionHasErrors('amount');
+        // Three decimals are allowed, like the balance itself; a fourth is not.
+        $this->adjust($admin, $user, ['amount' => '1.0005'])->assertSessionHasErrors('amount');
 
         $this->assertEquals(10.0, (float) $user->fresh()->credits_balance);
     }

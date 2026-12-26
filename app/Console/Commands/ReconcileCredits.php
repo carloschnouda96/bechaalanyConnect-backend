@@ -106,10 +106,10 @@ class ReconcileCredits extends Command
         $this->newLine();
 
         $this->table(
-            ['user', 'email', 'balance', 'ledger', 'difference'],
+            // Ids only: this output is also returned by the HTTP cron and kept in logs.
+            ['user id', 'balance', 'ledger', 'difference'],
             $drifted->map(fn ($row) => [
-                $row->id . ' ' . $row->username,
-                $row->email,
+                $row->id,
                 number_format((float) $row->credits_balance, 3),
                 number_format((float) $row->ledger_total, 3),
                 number_format((float) $row->credits_balance - (float) $row->ledger_total, 3),

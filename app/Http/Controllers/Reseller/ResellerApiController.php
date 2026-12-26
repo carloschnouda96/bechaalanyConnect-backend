@@ -151,13 +151,21 @@ class ResellerApiController extends Controller
     {
         $query = $this->ownOrders($request->user())->orderByDesc('id');
 
-        if ($request->filled('client_order_id')) {
-            $query->where('client_order_id', (string) $request->query('client_order_id'));
+        if (is_string($request->query('client_order_id')) && $request->filled('client_order_id')) {
+            $query->where('client_order_id', $request->query('client_order_id'));
         }
 
-        if ($request->filled('status')) {
-            $statusId = array_search($request->query('status'), OrderPresenter::statusNames(), true);
-            $query->where('statuses_id', $statusId === false ? 0 : $statusId);
+        if (is_string($request->query('status')) && $request->filled('status')) {
+            // The same meaning as the `status` field: an approved supplier order that is not
+            // delivered yet is `pending`, not `completed`.
+            match ((string) $request->query('status')) {
+                'completed' => $query->delivered(),
+                'rejected' => $query->where('orders.statuses_id', Order::STATUS_REJECTED),
+                'pending' => $query->where(fn ($q) => $q
+                    ->where('orders.statuses_id', Order::STATUS_PENDING)
+                    ->orWhere(fn ($s) => $s->awaitingSupplier())),
+                default => $query->whereRaw('1 = 0'),
+            };
         }
 
         $page = $query->paginate(min(100, max(1, (int) $request->query('per_page', 20))));

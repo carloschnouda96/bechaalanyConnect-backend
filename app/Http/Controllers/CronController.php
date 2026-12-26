@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Services\Suppliers\SupplierRegistry;
 use Illuminate\Http\JsonResponse;
+use App\Support\ExpiredTokens;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Log;
@@ -34,7 +35,13 @@ class CronController extends Controller
 
         // Piggybacks on this hourly hit so production needs no extra wget line.
         // Removes storefront login tokens more than a day past their 30-day expiry.
-        Artisan::call('sanctum:prune-expired', ['--hours' => 24]);
+        // A query, not `sanctum:prune-expired`: Sanctum registers that command for the console
+        // only, so here it threw and every hourly sync answered 500. Never fails the sync.
+        try {
+            ExpiredTokens::prune(24);
+        } catch (\Throwable $e) {
+            Log::error('Pruning expired login tokens failed', ['exception' => $e]);
+        }
 
         return $response;
     }
@@ -125,7 +132,19 @@ class CronController extends Controller
 
         try {
             $ran = [];
-            foreach ($this->registry->enabled() as $connector) {
+            $connectors = $this->registry->enabled();
+
+            // A switched-off supplier buys nothing new, but the orders it already holds are
+            // still followed to the end.
+            if ($action === 'check-orders') {
+                foreach ($this->registry->switchedOffHoldingOrders() as $connector) {
+                    if ($connector->isConfigured()) {
+                        $connectors[] = $connector;
+                    }
+                }
+            }
+
+            foreach ($connectors as $connector) {
                 $key = $connector->key();
                 Artisan::call("{$key}:{$action}");
                 $ran[] = $key;

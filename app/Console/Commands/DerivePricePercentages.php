@@ -56,7 +56,7 @@ class DerivePricePercentages extends Command
 
                         if (abs(ProductsVariation::computeSellingPrice($cost, $pct) - $price) >= 0.0005) {
                             $drift++;
-                            $this->warn("{$variation->slug} [{$column}]: {$price} becomes " . ProductsVariation::computeSellingPrice($cost, $pct) . " at {$pct}%");
+                            $this->warn("{$variation->slug} [{$column}]: {$price} would become " . ProductsVariation::computeSellingPrice($cost, $pct) . " at {$pct}%, so it stays a fixed price");
                         }
 
                         $column === VariationPricing::PUBLIC ? $public++ : $tier++;

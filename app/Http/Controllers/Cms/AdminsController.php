@@ -5,7 +5,9 @@ namespace App\Http\Controllers\Cms;
 use Hellotreedigital\Cms\Controllers\AdminsController as VendorAdminsController;
 use Hellotreedigital\Cms\Models\Admin;
 use Illuminate\Http\Request;
+use App\Support\AdminHierarchy;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Keeps super admins out of reach of role admins.
@@ -30,9 +32,18 @@ class AdminsController extends VendorAdminsController
         return parent::edit($id);
     }
 
+    public function store(Request $request)
+    {
+        $request->validate(['password' => ['required', 'confirmed', AdminHierarchy::passwordRule()]]);
+
+        return parent::store($request);
+    }
+
     public function update(Request $request, $id)
     {
         $this->refuseIfSuperAdmin($id);
+        // The vendor checks only that the two fields match, so "a" was a valid staff password.
+        $request->validate(['password' => ['nullable', 'confirmed', AdminHierarchy::passwordRule()]]);
 
         return parent::update($request, $id);
     }
@@ -40,6 +51,12 @@ class AdminsController extends VendorAdminsController
     public function destroy($id)
     {
         $this->refuseIfSuperAdmin($id);
+
+        // cms_logs has no foreign key to admins any more (2026_12_24_000002): what a former
+        // member of staff did stays, with the address they had, after the account is gone.
+        foreach (Admin::whereIn('id', array_filter(explode(',', (string) $id), 'ctype_digit'))->get() as $leaving) {
+            DB::table('cms_logs')->where('admin_id', $leaving->id)->update(['admin_email' => $leaving->email]);
+        }
 
         $response = parent::destroy($id);
         // Their second factor goes with them (no foreign key: the event trail stays).

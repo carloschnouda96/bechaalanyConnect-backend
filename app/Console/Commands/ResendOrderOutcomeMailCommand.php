@@ -17,6 +17,9 @@ use Illuminate\Console\Command;
  */
 class ResendOrderOutcomeMailCommand extends Command
 {
+    /** An outcome mail older than this is no longer retried. */
+    public const GIVE_UP_AFTER_DAYS = 3;
+
     protected $signature = 'orders:outcome-mail:retry {--dry-run : List the emails that would be re-queued}';
 
     protected $description = 'Re-queue order outcome emails that were never sent';
@@ -25,14 +28,18 @@ class ResendOrderOutcomeMailCommand extends Command
     {
         $tries = (new SendOrderOutcomeMailJob(0))->tries;
 
+        // Given up after GIVE_UP_AFTER_DAYS: an address the mail server always refuses was
+        // re-sent on every sweep for ever, and the oldest 200 such rows kept newer mail waiting.
         $rows = OrderCustomerNotification::whereNotNull('mail_queued_at')
             ->whereNull('mailed_at')
             ->where('notify_customer', true)
+            ->where('created_at', '>=', now()->subDays(self::GIVE_UP_AFTER_DAYS))
             ->where(function ($q) use ($tries) {
                 $q->whereNotNull('mail_error')
                     ->orWhere('mail_attempts', '>=', $tries)
-                    // Dispatch itself died: never attempted and queued a while ago.
-                    ->orWhere(fn ($q) => $q->where('mail_attempts', 0)->where('mail_queued_at', '<', now()->subHours(2)));
+                    // Stalled with no error: the dispatch died, or a worker was killed mid-send. The
+                    // job's own retries span about 96 minutes, so after two hours nothing is coming.
+                    ->orWhere('mail_queued_at', '<', now()->subHours(2));
             })
             ->orderBy('id')
             ->limit(200)
@@ -45,7 +52,11 @@ class ResendOrderOutcomeMailCommand extends Command
                 continue;
             }
 
-            OrderCustomerNotification::where('id', $row->id)->update(['mail_error' => null, 'mail_attempts' => 0, 'sending_until' => null]);
+            OrderCustomerNotification::where('id', $row->id)->update([
+                'mail_error' => null, 'mail_attempts' => 0, 'sending_until' => null,
+                // Counted from now, or the next sweep would queue the same row again.
+                'mail_queued_at' => now(),
+            ]);
 
             try {
                 SendOrderOutcomeMailJob::dispatch($row->id);

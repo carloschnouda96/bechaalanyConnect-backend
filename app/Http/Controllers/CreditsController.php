@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\CreditsTransfer;
 use App\CreditsType;
 use App\FixedSetting;
+use App\Support\AfterResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -52,6 +53,9 @@ class CreditsController extends Controller
         ]);
     }
 
+    /** The largest single top-up a customer can ask for. */
+    public const MAX_TOPUP = 999999.99;
+
     //Handle transfer credit request
     public function transferCreditRequest(Request $request)
     {
@@ -68,7 +72,10 @@ class CreditsController extends Controller
 
         // Validate the request data
         $validatedData = $request->validate([
-            'amount' => 'required|numeric|min:1|max:9999999999.99',
+            // Two decimals, because that is what the record holds: 10.555 was confirmed as
+            // 10.555 and credited as 10.56. The ceiling keeps a request inside what a balance
+            // can hold; the old one let through an amount no approval could ever credit.
+            'amount' => ['required', 'numeric', 'min:1', 'max:' . self::MAX_TOPUP, 'regex:/^\d+(\.\d{1,2})?$/'],
             'receipt_image' => 'required|image|mimes:jpeg,png,jpg,gif,webp|max:5120',
             'credits_types_id' => 'required|integer|exists:credits_types,id',
         ]);
@@ -108,15 +115,15 @@ class CreditsController extends Controller
         }
 
         if ($admin_email) {
-            try {
-                Mail::send('emails.admin-new-credit-transfer-request', compact('user', 'transferRequest'), function ($message) use ($user, $admin_email) {
-                    $message->to($admin_email)->subject(__('emails.subjects.new_credit_request') . ' - ' . $user->username);
+            $subject = __('emails.subjects.new_credit_request') . ' - ' . $user->username;
+
+            // After the reply: the request is saved and visible in the CMS, and a slow mail server
+            // must not make the customer think it failed and send it again.
+            AfterResponse::run(function () use ($user, $transferRequest, $admin_email, $subject) {
+                Mail::send('emails.admin-new-credit-transfer-request', compact('user', 'transferRequest'), function ($message) use ($admin_email, $subject) {
+                    $message->to($admin_email)->subject($subject);
                 });
-            } catch (\Throwable $e) {
-                // The request is already saved and visible to the admin in the CMS;
-                // a mail failure must not tell the user their top-up did not register.
-                Log::error('Credit transfer admin notification failed', ['exception' => $e]);
-            }
+            }, 'Credit transfer admin notification failed', ['transfer_id' => $transferRequest->id]);
         }
 
         return response()->json([

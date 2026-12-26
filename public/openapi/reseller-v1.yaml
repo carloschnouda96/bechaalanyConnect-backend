@@ -37,10 +37,14 @@ info:
     again**: the original order is returned (HTTP `200` instead of `201`) and you
     are never charged twice.
 
+    A reference is compared exactly: `SHOP-a1` and `SHOP-A1` are two different
+    references. Re-using a reference for a different product, quantity, recipient or amount is refused
+    with HTTP `409` (`client_order_id_conflict`) and nothing is charged.
+
     ## Order lifecycle
     | `status` | Meaning |
     |---|---|
-    | `pending` | Paid and being processed. |
+    | `pending` | Paid and being processed: waiting for approval, or approved and not delivered yet. |
     | `completed` | Delivered. Any voucher codes / PINs are in `codes`. |
     | `rejected` | Could not be delivered. The full amount has been **refunded** to your balance. |
 
@@ -322,6 +326,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: This `client_order_id` was already used for an order with a different product, quantity, recipient or amount (`client_order_id_conflict`). Nothing was charged. Use a new reference for a new order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error: { code: client_order_id_conflict, message: "This reference was already used for a different order. Use a new reference for a new order.", order_id: 30211 }
         "422":
           description: |
             The order was refused and nothing was charged. Possible `code` values:
@@ -520,7 +531,7 @@ components:
         client_order_id:
           type: string
           maxLength: 191
-          description: Your unique reference for this purchase. Re-sending it never charges twice.
+          description: Your unique reference for this purchase, compared exactly (case and accents count). Re-sending it never charges twice.
           example: SHOP-10045
 
     Order:

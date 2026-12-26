@@ -70,7 +70,11 @@
                     <div><label><input type="checkbox" name="include_deleted" value="1" {{ !empty($input['include_deleted']) ? 'checked' : '' }}> Include deleted orders</label></div>
                 </div>
             </div>
-            <button type="submit" class="btn btn-primary btn-sm">Preview</button>
+            @if ($canRead)
+                <button type="submit" class="btn btn-primary btn-sm">Preview</button>
+            @else
+                <p class="text-muted mb-0">Your role can open this page but not see the report. Ask a super admin for the "read" right on Sales report.</p>
+            @endif
         </form>
     </div>
 

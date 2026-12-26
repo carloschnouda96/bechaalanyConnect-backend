@@ -60,6 +60,8 @@ class ResellerApiTest extends TestCase
 
     private function supplierVariation(float $price = 5.00): ProductsVariation
     {
+        // A product is sold only while its supplier is switched on.
+        config(['services.yassen.enabled' => true]);
         $variation = $this->createVariation($price);
         $variation->forceFill(['external_source' => 'yassen', 'external_id' => 'svc-' . uniqid()])->save();
 
@@ -193,6 +195,43 @@ class ResellerApiTest extends TestCase
         $second = $this->api($key)->postJson('/api/v1/orders', $body)->assertStatus(200)->json('data.id');
 
         $this->assertSame($first, $second);
+        $this->assertSame(1, Order::where('users_id', $user->id)->count());
+        $this->assertEquals(96, (float) $user->refresh()->credits_balance);
+    }
+
+    /** "SHOP-a1", "SHOP-A1" and "SHOP-Á1" were one order: the 2nd and 3rd answered 200 with the 1st. */
+    public function test_references_that_differ_only_by_case_or_accent_are_different_orders(): void
+    {
+        Queue::fake();
+        $variation = $this->createVariation(4.00);
+        $user = $this->reseller();
+        $key = $this->keyFor($user);
+
+        $ids = [];
+        foreach (['SHOP-a1' => 1, 'SHOP-A1' => 2, 'SHOP-Á1' => 3] as $reference => $quantity) {
+            $ids[] = $this->api($key)->postJson('/api/v1/orders', [
+                'variation_id' => $variation->id, 'quantity' => $quantity, 'client_order_id' => $reference,
+            ])->assertStatus(201)->assertJsonPath('data.client_order_id', $reference)->json('data.id');
+        }
+
+        $this->assertCount(3, array_unique($ids));
+        $this->assertEquals(100 - 4 * 6, (float) $user->refresh()->credits_balance);
+    }
+
+    public function test_a_repeated_reference_with_different_contents_is_a_conflict_not_the_old_order(): void
+    {
+        Queue::fake();
+        $variation = $this->createVariation(4.00);
+        $user = $this->reseller();
+        $key = $this->keyFor($user);
+
+        $this->api($key)->postJson('/api/v1/orders', ['variation_id' => $variation->id, 'quantity' => 1, 'client_order_id' => 'SHOP-9'])
+            ->assertStatus(201);
+
+        $this->api($key)->postJson('/api/v1/orders', ['variation_id' => $variation->id, 'quantity' => 3, 'client_order_id' => 'SHOP-9'])
+            ->assertStatus(409)
+            ->assertJsonPath('error.code', 'client_order_id_conflict');
+
         $this->assertSame(1, Order::where('users_id', $user->id)->count());
         $this->assertEquals(96, (float) $user->refresh()->credits_balance);
     }

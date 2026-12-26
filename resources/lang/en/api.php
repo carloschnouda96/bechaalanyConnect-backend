@@ -28,6 +28,7 @@ return [
         'not_found' => 'Order not found.',
         'kyc_required' => 'Your account must be verified before placing orders.',
         'unavailable' => 'This product is no longer available.',
+        'client_order_id_conflict' => 'This reference was already used for a different order. Use a new reference for a new order.',
         'phone_required' => 'A phone number is required for this product.',
         'user_id_required' => 'A user ID is required for this product.',
         'insufficient_credits' => 'Not enough credits to place this order.',

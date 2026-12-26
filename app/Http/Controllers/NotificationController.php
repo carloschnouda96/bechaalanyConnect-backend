@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use App\CreditsTransfer;
 use App\UserNotification;
 
@@ -353,10 +354,10 @@ class NotificationController extends Controller
                 'deleted_id' => $id
             ], 200);
         } catch (\Exception $e) {
-            return response()->json([
-                'error' => __('api.notifications.delete_failed'),
-                'message' => $e->getMessage()
-            ], 500);
+            // The exception text (SQL, paths) stays in the log.
+            Log::error('Deleting a notification failed', ['exception' => $e]);
+
+            return response()->json(['error' => __('api.notifications.delete_failed')], 500);
         }
     }
 
@@ -395,10 +396,9 @@ class NotificationController extends Controller
                 'deleted_count' => $deletedCount
             ], 200);
         } catch (\Exception $e) {
-            return response()->json([
-                'error' => __('api.notifications.delete_read_failed'),
-                'message' => $e->getMessage()
-            ], 500);
+            Log::error('Deleting read notifications failed', ['exception' => $e]);
+
+            return response()->json(['error' => __('api.notifications.delete_read_failed')], 500);
         }
     }
 

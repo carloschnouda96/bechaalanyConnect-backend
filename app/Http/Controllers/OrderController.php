@@ -22,6 +22,9 @@ class OrderController extends Controller
      */
     public const MAX_COINS = 10000000;
 
+    /** Marks an `orders.client_order_id` that came from the storefront's own retry key. */
+    public const STOREFRONT_KEY_PREFIX = 'web-';
+
     function getAdminEmail()
     {
         // Was FixedSetting::first()->admin_email, which fataled when the settings
@@ -144,6 +147,10 @@ class OrderController extends Controller
             // Extra inputs a supplier declares for a variation (see RecipientInputs).
             'recipient_fields' => ['nullable', 'array', 'max:10'],
             'recipient_fields.*' => ['nullable', 'string', 'max:255'],
+            // One per confirmation, made by the storefront. A second request with the same key
+            // returns the first order: a reply that got lost (a timeout, a dropped connection)
+            // used to become a second paid order when the customer pressed Buy again.
+            'idempotency_key' => ['nullable', 'string', 'min:16', 'max:64', 'regex:/^[A-Za-z0-9_-]+$/'],
         ], [
             'product_variation_id.exists' => __('api.orders.unavailable'),
         ]);
@@ -151,7 +158,12 @@ class OrderController extends Controller
         // KYC, stock, recipient rules, quantity bounds, tier pricing and the locked
         // debit all live in OrderPlacement, shared with the reseller API.
         try {
-            $placed = $placement->place($request->user(), $validatedData);
+            $placed = $placement->place($request->user(), $validatedData, [
+                // Prefixed, so it can never meet a reference a reseller chose for an API order.
+                'client_order_id' => isset($validatedData['idempotency_key'])
+                    ? self::STOREFRONT_KEY_PREFIX . strtolower($validatedData['idempotency_key'])
+                    : null,
+            ]);
         } catch (OrderPlacementException $e) {
             // Machine-readable `code` plus any figures (e.g. "you need $3.50 more"),
             // so the storefront can act on it instead of toasting a bare sentence.
@@ -161,6 +173,9 @@ class OrderController extends Controller
             );
         }
 
-        return response()->json($placed->order, 201);
+        // 200 for a repeat of a key that already placed its order, as the reseller API does.
+        // The order alone. The placement loaded the variation (with every tier's price) and the
+        // customer onto this object, and none of that is the reply.
+        return response()->json($placed->order->withoutRelations(), $placed->created ? 201 : 200);
     }
 }

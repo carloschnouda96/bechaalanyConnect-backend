@@ -4,7 +4,7 @@
 <br><br>
 {{ __('emails.order_approved.order_label') }} #{{ $order['id'] }}
 <br>
-{{ __('emails.order_approved.total_label') }} {{ number_format((float) $order['total_price'], 2) }}
+{{ __('emails.order_approved.total_label') }} ${{ \App\Support\Money::format($order['total_price']) }}
 <br><br>
 {{-- Deliberately no code here. For a supplier order the code does not exist yet at
      the moment this is sent: FulfillSupplierOrderJob is dispatched from the same

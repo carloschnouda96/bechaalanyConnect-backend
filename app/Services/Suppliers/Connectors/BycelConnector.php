@@ -305,11 +305,7 @@ class BycelConnector implements SupplierConnector, PartialCatalogAware
             // bought. Mark the intent dead and clear what openIntent() pre-wrote: left in place,
             // fulfill() would skip every retry and the next poll would refund the customer.
             $this->ledger->markFailed($purchase, 'not sent: ' . $e->getMessage());
-            Order::withoutGlobalScope('cms_draft_flag')
-                ->whereKey($order->id)
-                ->update(['external_order_id' => null, 'external_status' => null]);
-            $order->external_order_id = null;
-            $order->external_status = null;
+            $this->ledger->releaseOrder($order, $family);
             throw $e;
         }
 

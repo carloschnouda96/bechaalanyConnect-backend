@@ -22,9 +22,24 @@ class ChallengeStore
     public function open(int $userId, string $via, string $ip, array $extra = []): string
     {
         $token = self::PREFIX . Str::random(40);
-        Cache::put($this->key($token), ['user_id' => $userId, 'via' => $via, 'ip' => $ip, 'attempts' => 0] + $extra, (int) config('services.two_factor.challenge_ttl', 600));
+        $ttl = (int) config('services.two_factor.challenge_ttl', 600);
+        Cache::put($this->key($token), ['user_id' => $userId, 'via' => $via, 'ip' => $ip, 'attempts' => 0, 'expires_at' => now()->timestamp + $ttl] + $extra, $ttl);
 
         return $token;
+    }
+
+    public function lockName(string $token): string
+    {
+        return '2fa:challenge-attempt:' . hash('sha256', $token);
+    }
+
+    /**
+     * Runs one code check at a time per challenge. Guesses sent together would otherwise all be
+     * checked against the same attempt count. Throws LockTimeoutException when it cannot start.
+     */
+    public function oneAtATime(string $token, callable $check)
+    {
+        return Cache::lock($this->lockName($token), 15)->block((int) config('services.two_factor.challenge_lock_wait', 5), $check);
     }
 
     public function peek(?string $token): ?array
@@ -33,7 +48,10 @@ class ChallengeStore
             return null;
         }
 
-        return Cache::get($this->key($token));
+        $data = Cache::get($this->key($token));
+
+        // The life of a challenge is fixed when it opens; a wrong guess writes it back but never extends it.
+        return is_array($data) && ($data['expires_at'] ?? PHP_INT_MAX) > now()->timestamp ? $data : null;
     }
 
     /** @return int attempts left; 0 means the challenge was deleted */
@@ -50,7 +68,10 @@ class ChallengeStore
 
             return 0;
         }
-        Cache::put($this->key($token), $data, (int) config('services.two_factor.challenge_ttl', 600));
+        $left = isset($data['expires_at'])
+            ? max(1, $data['expires_at'] - now()->timestamp)
+            : (int) config('services.two_factor.challenge_ttl', 600);
+        Cache::put($this->key($token), $data, $left);
 
         return $max - $data['attempts'];
     }

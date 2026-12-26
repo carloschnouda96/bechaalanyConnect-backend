@@ -60,12 +60,28 @@ class VariationPricing
 
     /**
      * The profit % (3 dp, the column's scale) that turns `$cost` into `$price` through
-     * ProductsVariation::computeSellingPrice(). Exact for costs under about 100; above
-     * that the stored price can differ from the typed one by less than 0.001.
+     * ProductsVariation::computeSellingPrice(). Exact for costs under about 100. Above
+     * that one step of 0.001% moves the price by more than a tenth of a cent, so the
+     * nearest percentage can land beside the typed price: use exactPercentFor() when the
+     * result will be charged.
      */
     public static function percentFor(float $price, float $cost): float
     {
         return round(($price / $cost - 1) * 100, 3);
+    }
+
+    /**
+     * The percentage for a typed price, or null when no 3-dp percentage gives exactly that
+     * price. The caller then keeps the price as a fixed one: what the admin typed is what
+     * the customer is charged (1234.5 on a cost of 1100 was being charged as 1234.497).
+     */
+    public static function exactPercentFor(float $price, float $cost): ?float
+    {
+        $percentage = self::percentFor($price, $cost);
+
+        return abs(ProductsVariation::computeSellingPrice($cost, $percentage) - round($price, 3)) < 0.0005
+            ? $percentage
+            : null;
     }
 
     public function defaultProfit(): float
@@ -231,11 +247,13 @@ class VariationPricing
         if ($change['mode'] === 'price') {
             $cost = self::costOf($variation);
 
-            if ($cost === null || $cost <= 0) {
+            $percentage = $cost !== null && $cost > 0 ? self::exactPercentFor((float) $change['value'], $cost) : null;
+
+            if ($percentage === null) {
                 $change['mode'] = 'fixed';
             } else {
                 $change['mode'] = 'percent';
-                $change['value'] = self::percentFor((float) $change['value'], $cost);
+                $change['value'] = $percentage;
             }
         }
 

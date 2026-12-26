@@ -169,6 +169,14 @@ class CatalogImporter
             return $entry;
         }
 
+        // A number cell is cast with (float), which reads "1,250.00" as 1 and "$1250" or
+        // "abc" as 0: a formatted spreadsheet cell became a $1 price that a customer bought.
+        if ($problem = $this->badNumber($row)) {
+            $entry['reason'] = $problem;
+
+            return $entry;
+        }
+
         $changes = [];
 
         if ($creatingProduct) {
@@ -458,8 +466,44 @@ class CatalogImporter
         return !array_key_exists($key, $row) || $row[$key] === null || trim((string) $row[$key]) === '';
     }
 
+    /** The first number cell that is not a plain, non-negative number, as a sentence. */
+    private function badNumber(array $row): ?string
+    {
+        foreach (self::PRODUCT_COLUMNS + self::VARIATION_COLUMNS as $column => $cast) {
+            if (!in_array($cast, ['int', 'float', 'decimal'], true) || $this->absent($row, $column)) {
+                continue;
+            }
+
+            $value = trim((string) $row[$column]);
+
+            // The one number that may be negative: the forms allow a profit of -100 to 10000,
+            // and the export writes what they stored.
+            if ($column === 'profit_percentage') {
+                if (!preg_match('/^-?\d+(\.\d+)?$/', $value) || (float) $value < -100 || (float) $value > 10000) {
+                    return "profit_percentage must be a plain number from -100 to 10000, with no percent sign; found \"{$value}\".";
+                }
+
+                continue;
+            }
+
+            $plain = $cast === 'int' ? ctype_digit($value) : is_numeric($value) && (float) $value >= 0;
+
+            if (!$plain) {
+                return $cast === 'int'
+                    ? "{$column} must be a whole number, found \"{$value}\"."
+                    : "{$column} must be a plain number such as 1250.50, with no thousands separator, currency sign or minus; found \"{$value}\".";
+            }
+        }
+
+        return null;
+    }
+
     private function cast($value, string $type)
     {
+        if (is_string($value)) {
+            $value = trim($value);
+        }
+
         if ($value === null || $value === '') {
             return null;
         }

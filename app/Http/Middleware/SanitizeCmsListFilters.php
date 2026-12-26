@@ -4,7 +4,9 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Hellotreedigital\Cms\Models\CmsPage;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 
 /**
  * Narrows the vendor CMS list filter (`custom_validation`) to the only shape its
@@ -28,6 +30,9 @@ use Illuminate\Http\Request;
  */
 class SanitizeCmsListFilters
 {
+    /** The temporary scope that holds a role admin's list search to the columns the list shows. */
+    public const SEARCH_SCOPE = 'cms_search_shown_columns';
+
     private const CONSTRAINTS = ['whereIn', 'whereHas'];
 
     private const IDENTIFIER = '/^[A-Za-z_][A-Za-z0-9_]*\z/';
@@ -35,10 +40,95 @@ class SanitizeCmsListFilters
     /** Sortable without being a registered field: the vendor's own defaults. */
     private const SYSTEM_SORT_COLUMNS = ['id', 'ht_pos', 'created_at', 'updated_at'];
 
+    /** The vendor search never looks at these, whatever the page says. */
+    private const UNSEARCHED_FORM_FIELDS = [
+        'password', 'password with confirmation', 'select', 'select multiple', 'checkbox',
+        'image', 'multiple images', 'file', 'map coordinates',
+    ];
+
     public function handle(Request $request, Closure $next)
     {
-        if ((!$request->has('custom_validation') && !$request->has('sort_by')) || !$this->isCmsPath($request)) {
+        if (!$this->isCmsPath($request)) {
             return $next($request);
+        }
+
+        $release = $this->holdSearchToShownColumns($request);
+
+        try {
+            return $this->filtered($request, $next);
+        } finally {
+            $release();
+        }
+    }
+
+    /**
+     * The vendor search is a LIKE over every text-like field of the page, hidden or not, so a
+     * role that can only browse a list could confirm a hidden value (what an order cost, a piece
+     * of the supplier's raw reply) from whether a row came back. For a role admin the search is
+     * held to the columns the list shows. Super admins see every field anyway.
+     *
+     * A global scope, because the vendor query has no hook and Eloquent groups the search's bare
+     * orWhere()s before applying one: (any field LIKE x) AND (a shown field LIKE x). Scopes are
+     * static with no public remove, hence the flag, switched off again when the request ends.
+     *
+     * @return callable(): void
+     */
+    private function holdSearchToShownColumns(Request $request): callable
+    {
+        $term = $request->input('custom_search');
+        $admin = Auth::guard('admin')->user();
+
+        if (!$request->isMethod('GET') || !is_string($term) || $term === '' || !$admin || $admin->admin_role_id === null) {
+            return static fn () => null;
+        }
+
+        // Only the list action searches: /{prefix}/{page} and nothing after it.
+        $page = $request->segment(3) === null
+            ? CmsPage::where('route', $request->segment(2))->where('custom_page', 0)->first()
+            : null;
+        $model = $page ? 'App\\' . $page->model_name : null;
+        if (!$model || !class_exists($model)) {
+            return static fn () => null;
+        }
+
+        $fields = is_array($page->fields) ? $page->fields : json_decode((string) $page->fields, true);
+        $shown = [];
+        foreach (is_array($fields) ? $fields : [] as $field) {
+            if (empty($field['hide_index']) && !in_array($field['form_field'] ?? '', self::UNSEARCHED_FORM_FIELDS, true)) {
+                $shown[] = $field['name'];
+            }
+        }
+
+        $active = true;
+        $model::addGlobalScope(self::SEARCH_SCOPE, function (Builder $query) use (&$active, $shown, $term) {
+            if (!$active) {
+                return;
+            }
+            $query->where(function (Builder $query) use ($shown, $term) {
+                foreach ($shown as $column) {
+                    $query->orWhere($query->qualifyColumn($column), 'like', '%' . $term . '%');
+                }
+                if (!$shown) {
+                    $query->whereRaw('0 = 1');
+                }
+            });
+        });
+
+        return static function () use (&$active) {
+            $active = false;
+        };
+    }
+
+    private function filtered(Request $request, Closure $next)
+    {
+        if (!$request->has('custom_validation') && !$request->has('sort_by')) {
+            return $next($request);
+        }
+
+        // The vendor passes the direction straight to orderBy(), which throws on anything else.
+        if ($request->has('sort_by') && !in_array(strtolower((string) $request->query('sort_by_direction')), ['asc', 'desc'], true)) {
+            $request->query->set('sort_by_direction', 'asc');
+            $request->request->remove('sort_by_direction');
         }
 
         $fields = $this->pageFields($request);

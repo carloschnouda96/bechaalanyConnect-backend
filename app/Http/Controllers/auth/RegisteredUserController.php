@@ -272,33 +272,57 @@ class RegisteredUserController extends Controller
             : ['verify-email:attempts:' . sha1($email), 'verify-email:daily:' . sha1($email)];
         $counted = $countedAsHandle || $viaRowLink;
 
-        if ($counted && (
-            Cache::get($attemptKey, 0) >= self::MAX_VERIFICATION_ATTEMPTS
-            || RateLimiter::tooManyAttempts($dailyKey, self::DAILY_VERIFICATION_ATTEMPTS)
-        )) {
-            return response()->json([
-                'message' => __('api.auth.too_many_codes'),
-                'code' => 'verification_locked',
-            ], 429);
-        }
-
-        $storedCode = match (true) {
-            (bool) ($viaHandle || $viaPendingLink) => $pending['code'],
-            (bool) $viaRowLink => $user->account_verification_code,
-            default => null,
-        };
-
-        $valid = $storedCode !== null
-            && hash_equals((string) $storedCode, (string) $attributes['code'])
-            && $this->verificationCodeIsFresh($email);
-
-        if (!$valid) {
-            if ($counted) {
-                Cache::put($attemptKey, Cache::get($attemptKey, 0) + 1, now()->addMinutes(30));
-                RateLimiter::hit($dailyKey, 86400);
+        // Counted guesses for one address are checked one at a time. Read-then-write on the
+        // counter let guesses sent together each see the same count and pass the ceiling.
+        $check = function () use ($counted, $attemptKey, $dailyKey, $viaHandle, $viaPendingLink, $viaRowLink, $pending, $user, $attributes, $email) {
+            if ($counted && (
+                Cache::get($attemptKey, 0) >= self::MAX_VERIFICATION_ATTEMPTS
+                || RateLimiter::tooManyAttempts($dailyKey, self::DAILY_VERIFICATION_ATTEMPTS)
+            )) {
+                return response()->json([
+                    'message' => __('api.auth.too_many_codes'),
+                    'code' => 'verification_locked',
+                ], 429);
             }
 
-            return $this->verificationFailed();
+            $storedCode = match (true) {
+                (bool) ($viaHandle || $viaPendingLink) => $pending['code'],
+                (bool) $viaRowLink => $user->account_verification_code,
+                default => null,
+            };
+
+            $valid = $storedCode !== null
+                && hash_equals((string) $storedCode, (string) $attributes['code'])
+                && $this->verificationCodeIsFresh($email);
+
+            if (!$valid) {
+                if ($counted) {
+                    Cache::put($attemptKey, Cache::get($attemptKey, 0) + 1, now()->addMinutes(30));
+                    RateLimiter::hit($dailyKey, 86400);
+                }
+
+                return $this->verificationFailed();
+            }
+
+            return null;
+        };
+
+        if ($counted) {
+            try {
+                $refusal = Cache::lock($attemptKey . ':lock', 15)
+                    ->block((int) config('services.auth.verify_lock_wait', 5), $check);
+            } catch (\Illuminate\Contracts\Cache\LockTimeoutException $e) {
+                return response()->json([
+                    'message' => __('api.auth.too_many_codes'),
+                    'code' => 'verification_locked',
+                ], 429);
+            }
+        } else {
+            $refusal = $check();
+        }
+
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         // The emailed link proves the inbox, not who filled in the sign-up form, so nothing from

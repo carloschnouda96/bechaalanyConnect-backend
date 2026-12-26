@@ -204,7 +204,9 @@ class SupplierCatalogSyncGroupingTest extends TestCase
         $manual->cms_draft_flag = 0;
         $manual->save();
 
-        $connector->catalog = [];
+        // The feed no longer lists any size (it still answers with its other products: a
+        // reply with no products at all is refused as "not a catalog").
+        $connector->catalog = [$this->unrelatedRow()];
         (new SupplierCatalogSync())->sync($connector);
 
         $manual->refresh();
@@ -364,7 +366,7 @@ class SupplierCatalogSyncGroupingTest extends TestCase
         $this->assertSame(Product::SUPPLIER_OUT_OF_STOCK, $product->fresh()->supplier_status);
 
         // Every row drops off the feed entirely → withdrawn.
-        $connector->catalog = [];
+        $connector->catalog = [$this->unrelatedRow()];
         (new SupplierCatalogSync())->sync($connector);
         $this->assertSame(Product::SUPPLIER_WITHDRAWN, $product->fresh()->supplier_status);
 
@@ -374,7 +376,45 @@ class SupplierCatalogSyncGroupingTest extends TestCase
         $this->assertSame(Product::SUPPLIER_AVAILABLE, $product->fresh()->supplier_status);
     }
 
+    public function test_a_reply_with_no_products_withdraws_nothing_and_fails_the_run(): void
+    {
+        $connector = $this->connector($this->bundles());
+        $this->enableCategory($connector, true);
+        (new SupplierCatalogSync())->sync($connector);
+        $product = $this->products()->first();
+
+        // What a supplier that is down sends: HTTP 200 and nothing usable.
+        $connector->catalog = [];
+
+        try {
+            (new SupplierCatalogSync())->sync($connector);
+            $this->fail('an empty reply was accepted as a catalog');
+        } catch (\App\Services\Suppliers\SupplierApiException $e) {
+            $this->assertStringContainsString('no products', $e->getMessage());
+        }
+
+        $this->assertSame(Product::SUPPLIER_AVAILABLE, $product->fresh()->supplier_status);
+        $this->assertSame(3, $this->variations($product)->where('supplier_status', Product::SUPPLIER_AVAILABLE)->count());
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /** A row of another, not imported, category: the feed is alive but lists no quota. */
+    private function unrelatedRow(): SupplierProduct
+    {
+        return new SupplierProduct(
+            externalId: 'gift:other',
+            name: 'Something else',
+            categoryExternalId: 'another-category',
+            categoryName: 'Another category',
+            categoryImage: null,
+            unitCost: 1.0,
+            available: true,
+            productTypeId: 3,
+            qtyValues: ['min' => 1, 'max' => 1],
+            externalType: 'gift',
+        );
+    }
 
     /** @return SupplierProduct[] */
     private function bundles(): array

@@ -4,7 +4,7 @@
 <br><br>
 {{ __('emails.order_rejected.order_label') }} #{{ $order['id'] }}
 <br>
-{{ __('emails.order_rejected.total_label') }} {{ number_format((float) $order['total_price'], 2) }}
+{{ __('emails.order_rejected.total_label') }} ${{ \App\Support\Money::format($order['total_price']) }}
 <br><br>
 {{ __('emails.order_rejected.refund') }}
 <br><br>

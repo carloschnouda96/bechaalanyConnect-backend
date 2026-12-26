@@ -65,7 +65,37 @@ class FulfillSupplierOrderJob implements ShouldQueue
             return;
         }
 
-        $fulfillment->fulfill($order);
+        if ($fulfillment->fulfill($order) === false) {
+            // Another worker holds this order's purchase lock, or died holding it. Ending here
+            // as a success used up the attempt and nothing ever ran again, so this attempt goes
+            // back on the queue until after the lock can have expired.
+            Log::warning('Supplier purchase is locked by another worker; this attempt will run again', [
+                'order_id' => $this->orderId,
+            ]);
+            $this->release(SupplierOrderFulfillment::FULFILL_LOCK_SECONDS + 30);
+        }
+    }
+
+    /**
+     * Queue the purchase without letting a failure reach the caller. By now the customer is
+     * charged and the order approved, so with the `sync` queue driver a supplier error must not
+     * become a 500 for a request that did its job. The order stays approved and unsent, which
+     * Supplier health lists for a retry.
+     */
+    public static function dispatchSafely(int $orderId): bool
+    {
+        try {
+            self::dispatch($orderId);
+
+            return true;
+        } catch (\Throwable $e) {
+            Log::critical('Supplier fulfillment could not start; order stays approved and unplaced', [
+                'order_id' => $orderId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
     }
 
     /** The customer has paid and nothing was placed. Supplier health lists it for staff. */

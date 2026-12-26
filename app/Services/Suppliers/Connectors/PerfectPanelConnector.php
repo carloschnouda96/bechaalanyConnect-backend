@@ -82,34 +82,43 @@ abstract class PerfectPanelConnector implements SupplierConnector, ParksBeforeWr
 
         $out = [];
         foreach ($this->client()->services() as $raw) {
-            if (!is_array($raw)) {
-                continue;
-            }
-            $externalId = (string) ($raw['service'] ?? '');
-            if ($externalId === '') {
-                continue;
-            }
+            try {
+                if (!is_array($raw)) {
+                    continue;
+                }
+                $externalId = (string) ($raw['service'] ?? '');
+                if ($externalId === '') {
+                    continue;
+                }
 
-            $category = trim((string) ($raw['category'] ?? '')) ?: 'Uncategorized';
-            $type = isset($raw['type']) ? (string) $raw['type'] : null;
+                $category = trim((string) ($raw['category'] ?? '')) ?: 'Uncategorized';
+                $type = isset($raw['type']) ? (string) $raw['type'] : null;
 
-            $out[] = new SupplierProduct(
-                externalId: $externalId,
-                name: $this->displayName(trim((string) ($raw['name'] ?? 'Service'))),
-                // No category id in Perfect Panel — group by a slug of the name.
-                categoryExternalId: Str::slug($category) ?: 'uncategorized',
-                categoryName: $category,
-                categoryImage: null,
-                unitCost: $this->unitCost((float) ($raw['rate'] ?? 0), $type),
-                // Presence in the list implies availability (no `available` flag).
-                available: true,
-                productTypeId: $this->productTypeId($raw),
-                qtyValues: $this->qtyValues($raw['min'] ?? null, $raw['max'] ?? null),
-                externalType: $type,
-                // Only when this run actually has the scraped page — an empty map
-                // (opted out, or the page failed) must leave stored details alone.
-                details: $details === [] ? null : $this->detailsFor($raw, $details[$externalId] ?? null),
-            );
+                $out[] = new SupplierProduct(
+                    externalId: $externalId,
+                    name: $this->displayName(trim((string) ($raw['name'] ?? 'Service'))),
+                    // No category id in Perfect Panel — group by a slug of the name.
+                    categoryExternalId: Str::slug($category) ?: 'uncategorized',
+                    categoryName: $category,
+                    categoryImage: null,
+                    unitCost: $this->unitCost((float) ($raw['rate'] ?? 0), $type),
+                    // Presence in the list implies availability (no `available` flag).
+                    available: true,
+                    productTypeId: $this->productTypeId($raw),
+                    qtyValues: $this->qtyValues($raw['min'] ?? null, $raw['max'] ?? null),
+                    externalType: $type,
+                    // Only when this run actually has the scraped page — an empty map
+                    // (opted out, or the page failed) must leave stored details alone.
+                    details: $details === [] ? null : $this->detailsFor($raw, $details[$externalId] ?? null),
+                );
+            } catch (\Throwable $e) {
+                // One unreadable row (a list where a name belongs, say) must not stop the
+                // whole import: skip it and keep the rest.
+                Log::warning('Supplier catalog row skipped: it could not be read', [
+                    'source' => $this->key(),
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         return $out;
@@ -165,6 +174,12 @@ abstract class PerfectPanelConnector implements SupplierConnector, ParksBeforeWr
         }
 
         $response = $this->client()->status((string) $order->external_order_id);
+
+        // "Partial" is final at the panel: part was delivered and the rest refunded to us. It
+        // never becomes Completed or Canceled, so a person has to decide (deliver or refund).
+        if (is_string($response['status'] ?? null) && strtolower(trim($response['status'])) === 'partial') {
+            $response = [SupplierOrderResult::NEEDS_REVIEW => 'partial'] + $response;
+        }
 
         return new SupplierOrderResult(
             externalOrderId: $order->external_order_id,

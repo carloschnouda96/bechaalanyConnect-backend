@@ -237,6 +237,33 @@ class OrdersReportTest extends TestCase
         }
     }
 
+    /** The on-page preview shows the same totals and customers the outputs do. */
+    public function test_browse_alone_gets_no_preview_of_the_figures(): void
+    {
+        $variation = $this->createVariation();
+        $user = $this->customer(['username' => 'preview_secret_customer']);
+        $this->order($user, $variation, ['total' => '77.125', 'cost' => '61.500000', 'at' => '2031-03-05 10:00:00']);
+        $admin = $this->roleAdmin(true, false);
+
+        $page = $this->as($admin)->get($this->url() . '?run=1&from=2031-03-01&to=2031-03-31')->assertOk();
+
+        $page->assertViewHas('preview', null);
+        $page->assertDontSee('preview_secret_customer')->assertDontSee('77.125')->assertDontSee('61.5');
+        $this->assertSame(0, DB::table('cms_logs')->where('admin_id', $admin->id)->count());
+    }
+
+    public function test_a_preview_is_shown_to_a_reader_and_logged(): void
+    {
+        $variation = $this->createVariation();
+        $user = $this->customer(['username' => 'preview_shown_customer']);
+        $this->order($user, $variation, ['total' => '77.125', 'cost' => '61.500000', 'at' => '2031-03-05 10:00:00']);
+        $admin = $this->roleAdmin(true, true);
+
+        $this->as($admin)->get($this->url() . '?run=1&from=2031-03-01&to=2031-03-31')->assertOk()->assertSee('preview_shown_customer');
+
+        $this->assertSame(1, DB::table('cms_logs')->where('admin_id', $admin->id)->where('action', 'previewed')->count());
+    }
+
     public function test_the_outputs_work_and_are_logged_for_a_permitted_admin(): void
     {
         $variation = $this->createVariation();

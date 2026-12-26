@@ -28,6 +28,13 @@ return [
     ],
     'boolean'              => 'يجب أن تكون قيمة الحقل :attribute إما true أو false ',
     'confirmed'            => 'حقل التأكيد غير مُطابق للحقل :attribute',
+    'password'             => [
+        'letters'       => 'يجب أن يحتوي حقل :attribute على حرف واحد على الأقل.',
+        'mixed'         => 'يجب أن يحتوي حقل :attribute على حرف كبير وحرف صغير على الأقل.',
+        'numbers'       => 'يجب أن يحتوي حقل :attribute على رقم واحد على الأقل.',
+        'symbols'       => 'يجب أن يحتوي حقل :attribute على رمز واحد على الأقل.',
+        'uncompromised' => 'ظهرت :attribute هذه في تسريب بيانات. يُرجى اختيار كلمة مختلفة.',
+    ],
     'date'                 => 'الحقل :attribute ليس تاريخًا صحيحًا',
     'date_format'          => 'لا يتوافق الحقل :attribute مع الشكل :format.',
     'different'            => 'يجب أن يكون الحقلان :attribute و :other مُختلفان',

@@ -44,12 +44,15 @@ class OrdersReportController extends Controller
 
         $preview = null;
         $errors = null;
-        if ($request->boolean('run')) {
+        // The preview shows the same totals, costs and customers as the outputs, so it needs
+        // the same right (read) and leaves the same trace.
+        if ($request->boolean('run') && $this->canRead($request)) {
             $validator = validator($input, (new OrdersReportRequest)->rules());
             if ($validator->fails()) {
                 $errors = $validator->errors();
             } else {
                 $report = new OrdersReport(OrdersReport::criteria($validator->validated() + $input));
+                $this->log('previewed', $report);
                 $preview = [
                     'totals' => $report->totals(),
                     'rows' => $report->rows()->take((int) config('reports.orders.preview_rows', 50))->values(),
@@ -147,6 +150,14 @@ class OrdersReportController extends Controller
             'forPdf' => false,
             'logoPath' => public_path(config('hellotree.logo', 'cms-assets/images/logo.png')),
         ]];
+    }
+
+    private function canRead(Request $request): bool
+    {
+        $admin = $request->get('admin') ?? [];
+
+        return ($admin['admin_role_id'] ?? null) === null
+            || ! empty($admin['cms_pages']['orders-report']['permissions']['read']);
     }
 
     private function log(string $action, OrdersReport $report): void
