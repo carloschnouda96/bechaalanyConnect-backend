@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\Suppliers\SupplierRegistry;
+use App\Services\TwoFactor\RememberedDevices;
 use Illuminate\Http\JsonResponse;
 use App\Support\ExpiredTokens;
 use Illuminate\Http\Request;
@@ -41,6 +42,13 @@ class CronController extends Controller
             ExpiredTokens::prune(24);
         } catch (\Throwable $e) {
             Log::error('Pruning expired login tokens failed', ['exception' => $e]);
+        }
+
+        // Kernel.php schedules this daily, but nothing runs schedule:run in production.
+        try {
+            app(RememberedDevices::class)->pruneExpired();
+        } catch (\Throwable $e) {
+            Log::error('Pruning expired remembered devices failed', ['exception' => $e]);
         }
 
         return $response;

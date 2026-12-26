@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Services\Auth\CredentialRevocation;
+use App\Support\AfterResponse;
 use App\Support\ClientIp;
 use App\Support\PhoneNumber;
 use Illuminate\Http\Request;
@@ -199,14 +200,13 @@ class SessionController extends Controller
 
         $apiAccessRevoked = CredentialRevocation::afterPasswordChange($user);
 
-        try {
+        // After the reply: the password IS already changed, so neither a slow nor a failed
+        // notice may report an error.
+        AfterResponse::run(function () use ($user, $apiAccessRevoked) {
             Mail::send('emails.password-changed', compact('user', 'apiAccessRevoked'), function ($message) use ($user) {
                 $message->to($user->email)->subject(__('emails.subjects.password_changed'));
             });
-        } catch (\Exception $e) {
-            // The password IS already changed; a failed notice must not report an error.
-            Log::error('Password-changed notification failed', ['exception' => $e]);
-        }
+        }, 'Password-changed notification failed', ['user_id' => $user->id]);
 
         return response()->json(['message' => __('auth.password_changed')], 200);
     }

@@ -642,7 +642,7 @@ class RegisteredUserController extends Controller
         // This used an undefined $requestedLocale, which threw before Mail::send for
         // every registered address: no reset mail ever went out, and the 500 (vs the
         // generic 200 for unknown addresses) re-opened the membership oracle above.
-        $reset_password_url = config('app.front_url') . '/' . app()->getLocale() . '/reset-password/' . $email . '/' . $password_reset_token;
+        $reset_password_url = config('app.front_url') . '/' . app()->getLocale() . '/reset-password/' . rawurlencode($email) . '/' . $password_reset_token;
 
         $this->sendAfterResponse(function () use ($reset_password_url, $attributes, $user) {
             Mail::send('emails.forgot-password', compact('reset_password_url', 'attributes'), function ($message) use ($user) {

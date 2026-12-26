@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\FixedSetting;
 use App\Models\User;
+use App\Support\AfterResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -79,13 +80,13 @@ class KycController extends Controller
 
         $admin_email = FixedSetting::adminEmail();
         if ($admin_email) {
-            try {
+            // After the reply: the documents are saved, and a second try would only be told
+            // they were already submitted.
+            AfterResponse::run(function () use ($user, $requestedLocale, $admin_email) {
                 Mail::send('emails.kyc-submitted', compact('user', 'requestedLocale'), function ($message) use ($admin_email, $user) {
                     $message->to($admin_email)->subject(__('emails.subjects.kyc_submitted') . ' - ' . $user->username);
                 });
-            } catch (\Exception $e) {
-                Log::error('KYC admin email failed: ' . $e->getMessage());
-            }
+            }, 'KYC admin email failed', ['user_id' => $user->id]);
         }
 
         return response()->json([

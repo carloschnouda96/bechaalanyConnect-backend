@@ -7,6 +7,7 @@ use App\ContactFormRequest;
 use App\ContactFormSubject;
 use App\ContactPageSetting;
 use App\FixedSetting;
+use App\Support\AfterResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
 use App\SeoPage;
@@ -55,15 +56,13 @@ class ContactController extends Controller
         // turned that into a 500 after the row was already saved, and no mail went out.
         $requestedLocale = app()->getLocale();
 
-        // The request is saved; a mail problem must not tell the visitor it failed.
-        try {
-            if (filled($admin_email)) {
+        // The request is saved; a slow or failing mail must not tell the visitor it failed.
+        if (filled($admin_email)) {
+            AfterResponse::run(function () use ($contact_form, $requestedLocale, $admin_email) {
                 Mail::send('emails.contact-request', compact('contact_form', 'requestedLocale'), function ($message) use ($contact_form, $admin_email) {
                     $message->to($admin_email)->subject($contact_form->subject);
                 });
-            }
-        } catch (\Exception $e) {
-            \Illuminate\Support\Facades\Log::error('Contact request mail failed', ['exception' => $e]);
+            }, 'Contact request mail failed', ['contact_form_request_id' => $contact_form->id]);
         }
 
         return response()->json([

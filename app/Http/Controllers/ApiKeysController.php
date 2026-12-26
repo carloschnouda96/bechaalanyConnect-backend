@@ -8,10 +8,10 @@ use App\Models\User;
 use App\Services\Reseller\WebhookSender;
 use App\Services\Reseller\WebhookUrlGuard;
 use App\Services\Reseller\WebhookUrlRejected;
+use App\Support\AfterResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -82,13 +82,13 @@ class ApiKeysController extends Controller
 
         [$key, $plain] = $issued;
 
-        try {
+        // After the reply: this answer is the only time the key is shown, and a slow mail
+        // server made the storefront give up on it.
+        AfterResponse::run(function () use ($user, $key) {
             Mail::send('emails.api-key-created', ['user' => $user, 'keyName' => $key->name], function ($message) use ($user) {
                 $message->to($user->email)->subject(__('emails.subjects.api_key_created'));
             });
-        } catch (\Exception $e) {
-            Log::error('API key notice failed', ['exception' => $e]);
-        }
+        }, 'API key notice failed', ['user_id' => $user->id]);
 
         // The only time the full key is ever returned.
         return response()->json([

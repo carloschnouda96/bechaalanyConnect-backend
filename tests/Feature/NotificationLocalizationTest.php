@@ -66,12 +66,12 @@ class NotificationLocalizationTest extends TestCase
         );
 
         $this->assertSame(
-            __('notifications.credit_approved', ['amount' => '25.00'], 'en'),
+            __('notifications.credit_approved', ['amount' => '$25'], 'en'),
             $this->fetchOne($user, 'en')['message']
         );
 
         $this->assertSame(
-            __('notifications.credit_approved', ['amount' => '25.00'], 'ar'),
+            __('notifications.credit_approved', ['amount' => '$25'], 'ar'),
             $this->fetchOne($user, 'ar')['message']
         );
     }
@@ -93,7 +93,7 @@ class NotificationLocalizationTest extends TestCase
 
         // The label is translated; the admin's own words are passed through untouched,
         // because they are in whatever language the admin typed them in.
-        $this->assertStringContainsString(__('notifications.credit_rejected', ['amount' => '10.00'], 'ar'), $arabic);
+        $this->assertStringContainsString(__('notifications.credit_rejected', ['amount' => '$10'], 'ar'), $arabic);
         $this->assertStringContainsString('Receipt was unreadable', $arabic);
         $this->assertStringNotContainsString('Reason:', $arabic);
     }
@@ -173,14 +173,14 @@ class NotificationLocalizationTest extends TestCase
         $english = $this->fetchOne($user, 'en');
         $this->assertSame('credit_approved', $english['type']);
         $this->assertSame(
-            __('notifications.credit_approved', ['amount' => 50], 'en'),
+            __('notifications.credit_approved', ['amount' => '$50'], 'en'),
             $english['message']
         );
 
         $arabic = $this->fetchOne($user, 'ar');
         $this->assertSame('credit_approved', $arabic['type']);
         $this->assertSame(
-            __('notifications.credit_approved', ['amount' => 50], 'ar'),
+            __('notifications.credit_approved', ['amount' => '$50'], 'ar'),
             $arabic['message']
         );
     }
@@ -295,5 +295,48 @@ class NotificationLocalizationTest extends TestCase
             'A sentence written when that key still existed.',
             $this->fetchOne($user, 'ar')['message']
         );
+    }
+
+    /** Every other amount on the storefront reads "$12.5" (utils/money.ts formatAmount). */
+    #[\PHPUnit\Framework\Attributes\DataProvider('amounts')]
+    public function test_amounts_read_like_the_rest_of_the_storefront(mixed $stored, string $shown): void
+    {
+        $user = $this->user();
+        NotificationController::createCreditNotification($user->id, null, CreditsTransfer::STATUS_APPROVED, CreditsTransfer::STATUS_PENDING, $stored);
+
+        foreach (['en', 'ar'] as $locale) {
+            $notification = $this->fetchOne($user, $locale);
+            $this->assertSame(__('notifications.credit_approved', ['amount' => $shown], $locale), $notification['message']);
+            $this->assertEquals($stored, $notification['amount'], 'the amount field stays a plain number');
+        }
+    }
+
+    /** @return array<int, array{mixed, string}> */
+    public static function amounts(): array
+    {
+        return [['5.00', '$5'], ['12.50', '$12.5'], ['12.345', '$12.345'], ['1250.00', '$1250'], [100, '$100'], ['0.050', '$0.05']];
+    }
+
+    /** Written before the reason was limited to rejections. */
+    public function test_an_older_approval_does_not_show_a_rejection_reason(): void
+    {
+        $user = $this->user();
+        UserNotification::create([
+            'users_id' => $user->id,
+            'statuses_id' => CreditsTransfer::STATUS_APPROVED,
+            'type' => 'credit_approved',
+            'data' => [
+                'credits_transfer_id' => 30,
+                'new_status' => 1,
+                'amount' => '12.50',
+                'reason' => 'Receipt is blurry',
+                'message_key' => 'notifications.credit_approved',
+                'message_params' => ['amount' => '12.50', 'reason' => 'Receipt is blurry'],
+                'message' => 'x',
+            ],
+            'read_at' => null,
+        ]);
+
+        $this->assertStringNotContainsString('Receipt is blurry', $this->fetchOne($user, 'en')['message']);
     }
 }

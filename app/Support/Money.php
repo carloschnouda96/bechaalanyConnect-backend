@@ -18,4 +18,10 @@ final class Money
 
         return str_ends_with($text, '0') ? substr($text, 0, -1) : $text;
     }
+
+    /** As the storefront prints it (utils/money.ts formatAmount): 5.00 is "5", 12.50 is "12.5". */
+    public static function trimmed($amount): string
+    {
+        return rtrim(rtrim(number_format(round((float) $amount, 3), 3, '.', ''), '0'), '.');
+    }
 }

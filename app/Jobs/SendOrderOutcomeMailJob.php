@@ -76,7 +76,7 @@ class SendOrderOutcomeMailJob implements ShouldQueue
         // The site's language, because customers have no saved one: the same mail
         // regardless of which request or worker happens to run this.
         $previousLocale = App::getLocale();
-        App::setLocale(config('app.locale'));
+        App::setLocale(config('app.default_locale'));
 
         try {
             Mail::send($view, ['user' => $user, 'order' => $order, 'supplierFailed' => $supplierFailed],

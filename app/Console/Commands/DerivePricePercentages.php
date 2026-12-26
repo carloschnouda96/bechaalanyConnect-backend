@@ -55,11 +55,11 @@ class DerivePricePercentages extends Command
                         $pct = VariationPricing::percentFor($price, $cost);
 
                         if (abs(ProductsVariation::computeSellingPrice($cost, $pct) - $price) >= 0.0005) {
-                            $drift++;
+                            $drift++; // stays fixed, so it is not counted as converted
                             $this->warn("{$variation->slug} [{$column}]: {$price} would become " . ProductsVariation::computeSellingPrice($cost, $pct) . " at {$pct}%, so it stays a fixed price");
+                        } else {
+                            $column === VariationPricing::PUBLIC ? $public++ : $tier++;
                         }
-
-                        $column === VariationPricing::PUBLIC ? $public++ : $tier++;
 
                         if (!$dry) {
                             $pricing->applyCell($variation, [

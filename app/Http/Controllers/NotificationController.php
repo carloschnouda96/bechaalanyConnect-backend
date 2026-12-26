@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use App\CreditsTransfer;
+use App\Support\Money;
 use App\UserNotification;
 
 class NotificationController extends Controller
@@ -248,11 +249,17 @@ class NotificationController extends Controller
      */
     private static function composeMessage(string $key, array $params, ?string $locale = null): string
     {
+        // Formatted here and not where it is stored, so older rows read the same way.
+        if (is_numeric($params['amount'] ?? null)) {
+            $params['amount'] = '$' . Money::trimmed($params['amount']);
+        }
+
         $message = trans($key, $params, $locale);
 
         // The admin's free-text reason is in whatever language they typed it in; only
-        // the label around it is translated.
-        $reason = $params['reason'] ?? null;
+        // the label around it is translated. Older approvals carry the reason of a
+        // rejection staff had made by mistake.
+        $reason = $key === 'notifications.credit_rejected' ? ($params['reason'] ?? null) : null;
         if (filled($reason)) {
             $message .= trans('notifications.reason_suffix', ['reason' => $reason], $locale);
         }
@@ -642,7 +649,7 @@ class NotificationController extends Controller
      */
     private static function renderDefault(string $key, array $params): string
     {
-        return self::composeMessage($key, $params, config('app.locale'));
+        return self::composeMessage($key, $params, config('app.default_locale'));
     }
 
     /** Which notifications.* line a credits status maps to. */

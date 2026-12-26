@@ -6,6 +6,7 @@ use App\CreditLedgerEntry;
 use App\CreditsTransfer;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\NotificationController;
+use App\Jobs\SendDecisionMailJob;
 use App\Models\User;
 use App\Services\Credits\BalanceLimitException;
 use App\Services\Credits\CreditLedger;
@@ -19,7 +20,6 @@ use Hellotreedigital\Cms\Controllers\CmsPageController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -450,43 +450,26 @@ class CreditsController extends Controller
                     $outcome->to,
                     $outcome->from,
                     $transfer->amount,
-                    $transfer->rejected_reason
+                    // The column keeps an earlier rejection's reason after the top-up is approved.
+                    $outcome->to === CreditsTransfer::STATUS_REJECTED ? $transfer->rejected_reason : null
                 );
             } catch (\Throwable $e) {
                 Log::error('Credit status notification failed', ['transfer_id' => $transferId, 'exception' => $e]);
             }
         }
 
-        $user = User::find($transfer->users_id);
-
-        if (!$user || blank($user->email)) {
-            return;
-        }
-
         // Approval mails only when the money actually moved. Rejection mails on the
         // transition itself: a rejected top-up moves nothing (the credits were never
         // added), and until now it produced no email at all — the customer was left
         // with a request that had silently stopped existing.
-        if ($outcome->to === CreditsTransfer::STATUS_APPROVED && $outcome->moneyMoved()) {
-            $view = 'emails.credits_approved';
-            $subjectKey = 'emails.subjects.credits_approved';
-        } elseif ($outcome->to === CreditsTransfer::STATUS_REJECTED) {
-            $view = 'emails.credits_rejected';
-            $subjectKey = 'emails.subjects.credits_rejected';
-        } else {
+        $approved = $outcome->to === CreditsTransfer::STATUS_APPROVED && $outcome->moneyMoved();
+
+        if (!$approved && $outcome->to !== CreditsTransfer::STATUS_REJECTED) {
             return;
         }
 
         try {
-            Mail::send($view, [
-                'user' => $user,
-                'amount' => $transfer->amount,
-                'reason' => $transfer->rejected_reason,
-            ], function ($message) use ($user, $subjectKey) {
-                $message->to($user->email);
-                // Was a hardcoded English string; the rest of the app's mail is localised.
-                $message->subject(__($subjectKey));
-            });
+            SendDecisionMailJob::dispatch(SendDecisionMailJob::TOP_UP, $transferId, (int) $outcome->to);
         } catch (\Throwable $e) {
             Log::error('Credits status email failed', ['transfer_id' => $transferId, 'exception' => $e]);
         }

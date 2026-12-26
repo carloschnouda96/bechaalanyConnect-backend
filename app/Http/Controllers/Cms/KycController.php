@@ -4,11 +4,11 @@ namespace App\Http\Controllers\Cms;
 
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\NotificationController;
+use App\Jobs\SendDecisionMailJob;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -186,22 +186,11 @@ class KycController extends Controller
             return;
         }
 
-        $user->refresh();
-
-        $view = $newStatus === User::VERIFICATION_APPROVED ? 'emails.kyc-approved' : 'emails.kyc-rejected';
-        $subjectKey = $newStatus === User::VERIFICATION_APPROVED
-            ? 'emails.subjects.kyc_approved'
-            : 'emails.subjects.kyc_rejected';
-
-        if (filled($user->email)) {
-            try {
-                Mail::send($view, ['user' => $user], function ($message) use ($user, $subjectKey) {
-                    $message->to($user->email)->subject(__($subjectKey));
-                });
-            } catch (\Throwable $e) {
-                // The decision is already saved; a mail failure must not undo it.
-                Log::error('KYC status email failed', ['user_id' => $user->id, 'exception' => $e]);
-            }
+        try {
+            SendDecisionMailJob::dispatch(SendDecisionMailJob::KYC, (int) $user->id, $newStatus);
+        } catch (\Throwable $e) {
+            // The decision is already saved; a mail failure must not undo it.
+            Log::error('KYC status email failed', ['user_id' => $user->id, 'exception' => $e]);
         }
 
         try {
