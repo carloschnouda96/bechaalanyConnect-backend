@@ -89,7 +89,8 @@ class SupplierHealthController extends Controller
         // Paid, approved, pending at the supplier and not going to settle by themselves: an
         // unknown outcome (parked), an answer a connector flagged for a person, or simply
         // pending for days. Nothing re-sends or refunds these; rejecting one keeps its id,
-        // which is what stops a re-send.
+        // which is what stops a re-send. Also an order the supplier refused whose refund is
+        // still owed.
         $parked = OrdersNeedingStaff::query()
             ->with('users:id,username,email')
             ->orderBy('orders.created_at')
@@ -328,6 +329,10 @@ class SupplierHealthController extends Controller
 
         if ((int) $order->statuses_id !== Order::STATUS_APPROVED) {
             return back()->with('success', "Order #{$id} is not approved, so there is nothing to send.");
+        }
+
+        if ($order->external_status === SupplierOrderResult::FAILED) {
+            return back()->with('success', "Order #{$id} was refused by the supplier, so it is not sent again. Reject it to refund the customer.");
         }
 
         if (filled($order->external_order_id)) {

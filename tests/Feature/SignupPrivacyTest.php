@@ -504,6 +504,78 @@ class SignupPrivacyTest extends TestCase
         $this->assertTrue(Hash::check(self::PASSWORD, $user->password));
     }
 
+    /** A double click, or a corrected form: the second reply used to hold a handle that verifies nothing. */
+    public function test_a_second_form_within_the_cooldown_can_finish_with_the_mailed_code(): void
+    {
+        $email = $this->address();
+        $this->register($email, ['username' => 'typo' . Str::lower(Str::random(8))]);
+        $wanted = 'right' . Str::lower(Str::random(8));
+        $handle = $this->register($email, ['username' => $wanted])->assertStatus(201)->json('verification_token');
+
+        $this->assertCount(1, $this->mails, 'the cooldown must still hold back the second mail');
+        $this->verify(['email' => $email, 'token' => $handle, 'code' => $this->lastCode()])->assertOk();
+        $this->assertSame($wanted, User::where('email', $email)->firstOrFail()->username);
+    }
+
+    public function test_a_repeat_within_the_cooldown_never_pushes_out_an_earlier_form(): void
+    {
+        $email = $this->address();
+        $first = $this->register($email)->json('verification_token');
+        for ($i = 0; $i < 25; $i++) {
+            $this->register($email)->assertStatus(201);
+        }
+
+        // The next form after the minute takes a place of its own. A stranger who filled the list
+        // during the cooldown must lose theirs first, or one more request would drop the owner's.
+        $this->travel(61)->seconds();
+        $this->register($email)->assertStatus(201);
+
+        $this->verify(['email' => $email, 'token' => $first, 'code' => $this->lastCode()])->assertOk();
+    }
+
+    public function test_the_forms_kept_for_one_address_stay_bounded(): void
+    {
+        $email = $this->address();
+        for ($i = 0; $i < 30; $i++) {
+            $this->register($email);
+        }
+
+        $this->assertLessThanOrEqual(20, count(Cache::get('verify-email:pending:' . sha1($email))['forms']));
+    }
+
+    public function test_a_taken_address_answers_the_same_during_the_cooldown(): void
+    {
+        $taken = $this->address();
+        User::create(['username' => 'o' . Str::lower(Str::random(10)), 'email' => $taken, 'password' => bcrypt('x'), 'email_verified' => 1]);
+        $new = $this->address();
+        $shape = function (string $email) {
+            $this->register($email);
+            $reply = $this->register($email);
+
+            return [$reply->status(), array_keys($reply->json()), $reply->json('message'), strlen($reply->json('verification_token'))];
+        };
+
+        $this->assertSame($shape($new), $shape($taken));
+        $this->assertNull(Cache::get('verify-email:pending:' . sha1($taken)), 'a form was kept for a taken address');
+    }
+
+    /** Two requests at once: the second must wait for the first to have saved its form. */
+    public function test_a_form_waits_while_another_for_the_same_address_is_being_saved(): void
+    {
+        config(['services.auth.verify_lock_wait' => 0]);
+        $email = $this->address();
+        $lock = Cache::lock('verify-email:pending-lock:' . sha1($email), 10);
+        $this->assertTrue($lock->get());
+
+        $this->register($email)->assertStatus(201)->assertJsonStructure(['message', 'verification_token']);
+        $this->assertNull(Cache::get('verify-email:pending:' . sha1($email)));
+        $this->assertCount(0, $this->mails);
+
+        $lock->release();
+        $this->register($email)->assertStatus(201);
+        $this->assertCount(1, $this->mails);
+    }
+
     /** Codes for one address are checked one at a time, so guesses sent together share one count. */
     public function test_a_signup_code_is_not_checked_while_another_check_for_that_address_runs(): void
     {

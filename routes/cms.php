@@ -203,7 +203,7 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     Route::post('/orders', $locked)->defaults('page', 'orders');
     Route::get('/credits-transfer/create', $locked)->defaults('page', 'credits-transfer');
     Route::post('/credits-transfer', $locked)->defaults('page', 'credits-transfer');
-    foreach (['statuses', 'product-type'] as $referencePage) {
+    foreach (['statuses', 'product-type', 'verification-statuses'] as $referencePage) {
         Route::get('/' . $referencePage . '/create', $locked)->defaults('page', $referencePage);
         Route::post('/' . $referencePage, $locked)->defaults('page', $referencePage);
         Route::delete('/' . $referencePage . '/{id}', $locked)->defaults('page', $referencePage);
@@ -217,6 +217,12 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     Route::patch('/admins/{admin}', $locked)->defaults('page', 'admins');
     Route::patch('/admin-roles/{admin_role}', $locked)->defaults('page', 'admin-roles');
     Route::patch('/languages/{language}', $locked)->defaults('page', 'languages');
+
+    /* The site is built for exactly `en` and `ar`: only the title and direction may change. */
+    Route::get('/languages/create', $locked)->defaults('page', 'languages');
+    Route::post('/languages', $locked)->defaults('page', 'languages');
+    Route::delete('/languages/{language}', $locked)->defaults('page', 'languages');
+    Route::put('/languages/{language}', 'App\Http\Controllers\Cms\LanguagesController@update');
 
     /* Super admins are hidden from the vendor list but its record actions take any id. */
     Route::get('/admins/{admin}', 'App\Http\Controllers\Cms\AdminsController@show');

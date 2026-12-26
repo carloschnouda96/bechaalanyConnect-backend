@@ -185,7 +185,8 @@
             Paid and approved, and not going to settle by themselves: the request gave no definite
             answer, the supplier's answer needs someone to read it, or the order has been pending
             for more than {{ \App\Services\Suppliers\OrdersNeedingStaff::stuckAfterHours() }} hours.
-            None is sent again or refunded automatically. Check the supplier's panel: if there is no
+            None of these is sent again or refunded automatically. An order the supplier refused is
+            also here while its refund is still owed. Check the supplier's panel: if there is no
             order, or it was not delivered, reject it on the order page to refund the customer. If it
             was delivered, mark it delivered here.
         </p>
@@ -207,6 +208,9 @@
                                 <td class="text-right">{{ \App\Support\Money::format($order->total_price) }}</td>
                                 <td>{{ optional($order->created_at)->format('Y-m-d H:i') }}</td>
                                 <td style="min-width:260px;">
+                                    @if ($order->external_status === 'failed')
+                                        <span class="text-muted">Refused by the supplier.</span>
+                                    @else
                                     <form method="post" action="{{ url($prefix . '/supplier-health/orders/' . $order->id . '/mark-delivered') }}"
                                           onsubmit="return confirm('Mark order #{{ $order->id }} as delivered? It can no longer be rejected and refunded afterwards.')">
                                         @csrf
@@ -221,6 +225,7 @@
                                         </label>
                                         <button class="btn btn-sm btn-primary">Mark delivered</button>
                                     </form>
+                                    @endif
                                 </td>
                             </tr>
                         @endforeach

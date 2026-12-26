@@ -50,6 +50,18 @@ final class PhoneNumber
         return strlen($digits) >= 8 && strlen($digits) <= 15 ? '+' . $digits : null;
     }
 
+    /**
+     * The number to keep on a customer's account, whose column holds digits only. Null when it
+     * cannot be a phone number. The country is not guessed: a number typed without one stays so.
+     */
+    public static function forAccount(?string $raw): ?string
+    {
+        $digits = self::clean($raw);
+
+        // The form puts the country code in front, and Lebanese customers type "03 …" after it.
+        return $digits === null ? null : preg_replace('/^9610(?=\d{7}$)/', '961', $digits);
+    }
+
     /** Arabic-Indic (٠-٩) and Persian (۰-۹) digits as ASCII; a customer's keyboard may produce them. */
     public static function foldDigits(string $text): string
     {

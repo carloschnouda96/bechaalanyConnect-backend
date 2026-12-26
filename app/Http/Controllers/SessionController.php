@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\User;
 use App\Services\Auth\CredentialRevocation;
 use App\Support\ClientIp;
+use App\Support\PhoneNumber;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -134,11 +135,21 @@ class SessionController extends Controller
             // hold a display name with spaces, and must still be able to save their profile.
             'username' => [
                 'sometimes', 'required', 'string', 'min:3', 'max:191',
+                \Illuminate\Validation\Rule::unique('users', 'username')->ignore($user->id),
                 \Illuminate\Validation\Rule::when($request->input('username') !== $user->username, ['regex:' . User::USERNAME_PATTERN]),
             ],
-            'country' => 'sometimes|nullable|string|max:255',
-            'phone_number' => 'sometimes|nullable|string|max:20',
+            'country' => 'sometimes|nullable|string|max:191',
+            // Like the username, held to the rule only when it changed: the form sends it back.
+            'phone_number' => ['sometimes', 'nullable', 'bail', 'string', 'max:20', function ($attribute, $value, $fail) use ($user) {
+                if ($value !== (string) $user->phone_number && PhoneNumber::forAccount($value) === null) {
+                    $fail(__('api.orders.invalid_phone'));
+                }
+            }],
         ]);
+
+        if (isset($validatedData['phone_number']) && $validatedData['phone_number'] !== (string) $user->phone_number) {
+            $validatedData['phone_number'] = PhoneNumber::forAccount($validatedData['phone_number']);
+        }
 
         // Update user with validated data
         $user->update($validatedData);

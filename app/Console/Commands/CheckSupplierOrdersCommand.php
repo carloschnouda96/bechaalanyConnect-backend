@@ -100,7 +100,11 @@ abstract class CheckSupplierOrdersCommand extends Command
     private function reportOrdersNeedingStaff(string $key): void
     {
         $ids = \App\Services\Suppliers\OrdersNeedingStaff::query($key)
-            ->where('orders.external_order_id', 'not like', SupplierOrderResult::PARKED_ID_PREFIX . '%')
+            // Unpaid refunds have their own alarm, in orders:retry-refunds.
+            ->where('orders.external_status', SupplierOrderResult::PENDING)
+            // `not like` alone drops an order with no supplier id.
+            ->where(fn ($q) => $q->whereNull('orders.external_order_id')
+                ->orWhere('orders.external_order_id', 'not like', SupplierOrderResult::PARKED_ID_PREFIX . '%'))
             ->orderBy('orders.id')
             ->limit(50)
             ->pluck('orders.id')

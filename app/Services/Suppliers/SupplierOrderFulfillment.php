@@ -81,6 +81,16 @@ class SupplierOrderFulfillment
             // check is against the stored row.
             $stored = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)
                 ->first(['id', 'statuses_id', 'external_order_id', 'external_status']);
+            // The supplier refused it and the refund did not go through (this is the queue's next
+            // attempt, or a Retry click). Refused is final: buying it again could deliver an
+            // order whose refund is about to be paid. What is owed is the refund.
+            if ($stored && $stored->external_status === SupplierOrderResult::FAILED) {
+                if ((int) $stored->statuses_id === Order::STATUS_APPROVED) {
+                    $this->retryRefund($order);
+                }
+
+                return true;
+            }
             if (!$stored || $order->external_order_id || $stored->external_order_id) {
                 return true; // already placed
             }
@@ -321,7 +331,18 @@ class SupplierOrderFulfillment
     {
         if ($order->external_status === SupplierOrderResult::FAILED
             && (int) $order->statuses_id !== Order::STATUS_REJECTED) {
-            $this->refund($order);
+            try {
+                $this->refund($order);
+            } catch (\Throwable $e) {
+                // The refusal is already saved, so no poll looks at this order again.
+                // orders:retry-refunds does.
+                Log::critical('Supplier refund failed: the customer is still charged, it will be tried again', [
+                    'order_id' => $order->id,
+                    'source' => $order->external_source,
+                    'error' => $e->getMessage(),
+                ]);
+                throw $e;
+            }
 
             return;
         }
@@ -412,10 +433,43 @@ class SupplierOrderFulfillment
         return true;
     }
 
-    private function refund(Order $order): void
+    /**
+     * Pay a refund that failed when the supplier refused the order. Safe to repeat: refund()
+     * decides on the locked row and its ledger key allows one refund per occurrence.
+     *
+     * Returns whether the order is Rejected (so settled) afterwards. False means it was left for
+     * staff, see heldForStaff().
+     */
+    public function retryRefund(Order $order): bool
+    {
+        $this->refund($order, true);
+
+        return (int) Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->value('statuses_id') === Order::STATUS_REJECTED;
+    }
+
+    /**
+     * Whether staff may already have given this order's money back on the balance page, which
+     * leaves no trace on the order. An automatic refund would then pay twice, so a person decides.
+     *
+     * Orders sent before `supplier_sent_at` existed can have been failing unnoticed for months.
+     */
+    public static function heldForStaff(Order $order): bool
+    {
+        if (!$order->supplier_sent_at) {
+            return true;
+        }
+
+        return CreditLedgerEntry::where('user_id', $order->users_id)
+            ->whereIn('reason', [CreditLedgerEntry::REASON_ADMIN_ADJUSTMENT, CreditLedgerEntry::REASON_CORRECTION])
+            ->where('amount', '>', 0)
+            ->where('created_at', '>=', $order->supplier_sent_at)
+            ->exists();
+    }
+
+    private function refund(Order $order, bool $retry = false): void
     {
         try {
-            $refunded = DB::transaction(function () use ($order) {
+            $refunded = DB::transaction(function () use ($order, $retry) {
             $locked = Order::withoutGlobalScope('cms_draft_flag')->where('id', $order->id)->lockForUpdate()->first();
             if (!$locked || (int) $locked->statuses_id === Order::STATUS_REJECTED) {
                 return null;
@@ -432,12 +486,23 @@ class SupplierOrderFulfillment
                 return null;
             }
 
+            // A retry works from a list read earlier; only a refusal that still stands is owed one.
+            if ($retry && $locked->external_status !== SupplierOrderResult::FAILED) {
+                return null;
+            }
+
             // An admin can have set this Approved after it was rejected and refunded, and the
             // ledger has not settled that yet. The money is already back, so only the status
             // moves. A NULL applied status reads as Pending, meaning held.
             $alreadyRefunded = (int) $locked->credits_applied_status === Order::STATUS_REJECTED;
 
             $user = $alreadyRefunded ? null : User::withTrashed()->where('id', $locked->users_id)->lockForUpdate()->first();
+
+            // Under the customer's row lock, which a balance adjustment also takes.
+            if ($retry && !$alreadyRefunded && self::heldForStaff($locked)) {
+                return null;
+            }
+
             if ($user) {
                 // Through the ledger rather than `$user->credits_balance += …`:
                 // that was float arithmetic with no audit record, so a supplier

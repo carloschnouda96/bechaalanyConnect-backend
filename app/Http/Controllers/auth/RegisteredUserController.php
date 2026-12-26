@@ -5,6 +5,7 @@ namespace App\Http\Controllers\auth;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Auth\CredentialRevocation;
+use App\Support\PhoneNumber;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Mail;
@@ -63,18 +64,41 @@ class RegisteredUserController extends Controller
             'password' => ['required', 'confirmed', \Illuminate\Validation\Rules\Password::min(8)->letters()->numbers()],
             // These two were read straight into User::create() with no rules at all.
             'country' => ['nullable', 'string', 'max:191'],
-            'phone' => ['nullable', 'string', 'max:20'],
+            // Checked here because the account is only written once the code is right. A number
+            // the column cannot hold was an error page at that point, with no way back.
+            'phone' => ['nullable', 'bail', 'string', 'max:20', function ($attribute, $value, $fail) {
+                if (PhoneNumber::forAccount($value) === null) {
+                    $fail(__('api.orders.invalid_phone'));
+                }
+            }],
         ]);
 
         $email = strtolower(trim((string) $request['email']));
 
         // Hashed on every path, so a taken address answers no faster than a new one.
-        $passwordHash = bcrypt($request['password']);
+        $form = [
+            'username' => $request['username'],
+            'password' => bcrypt($request['password']),
+            'country' => $request['country'],
+            'phone' => PhoneNumber::forAccount($request['phone']),
+        ];
 
+        // One form at a time per address, whether or not it is taken. The second half of a double
+        // click used to arrive before the first had saved anything, and either write lost the other.
+        try {
+            return Cache::lock(self::pendingLockKey($email), 10)
+                ->block((int) config('services.auth.verify_lock_wait', 5), fn () => $this->holdSignup($email, $form));
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException $e) {
+            return $this->registeredResponse($this->issueDecoyHandle($email));
+        }
+    }
+
+    private function holdSignup(string $email, array $form)
+    {
         // Identical for both paths, so the mail cooldown tells nobody which this was.
         $mayMail = Cache::add(self::mailCooldownKey($email), 1, now()->addSeconds(self::VERIFICATION_MAIL_COOLDOWN_SECONDS));
         if (!$mayMail) {
-            return $this->registeredResponse($this->issueDecoyHandle($email));
+            return $this->registeredResponse($this->holdRepeatedForm($email, $form));
         }
 
         $this->resetGuessCount($email);
@@ -103,18 +127,20 @@ class RegisteredUserController extends Controller
         $handle = bin2hex(random_bytes(16));
 
         $forms = $pending['forms'] ?? [];
-        $forms[hash('sha256', $handle)] = [
-            'username' => $request['username'],
-            'password' => $passwordHash,
-            'country' => $request['country'],
-            'phone' => $request['phone'],
-        ];
+        $forms[hash('sha256', $handle)] = $form;
+
+        // A form sent during a cooldown costs nothing to send, so it is the first to go: filling
+        // the list that way must not push out the one the owner sent.
+        while (count($forms) > self::MAX_PENDING_FORMS) {
+            $repeats = array_filter($forms, fn ($kept) => !empty($kept['repeat']));
+            unset($forms[array_key_first($repeats ?: $forms)]);
+        }
 
         Cache::put(self::pendingKey($email), [
             'email' => $email,
             'code' => (string) $code,
             'link_token' => $linkToken,
-            'forms' => array_slice($forms, -self::MAX_PENDING_FORMS, null, true),
+            'forms' => $forms,
         ], now()->addHours(self::PENDING_SIGNUP_HOURS));
 
         // Starts the code's validity window; verifyEmail() checks it.
@@ -196,6 +222,25 @@ class RegisteredUserController extends Controller
         return $handle;
     }
 
+    /**
+     * A form sent again within the mail cooldown (a double click, a corrected typo). It goes with
+     * the code already mailed, so the page that sent it can finish. With no sign-up waiting, or no
+     * room left, the reply is the decoy it always was, and looks the same.
+     */
+    private function holdRepeatedForm(string $email, array $form): string
+    {
+        $pending = Cache::get(self::pendingKey($email));
+        if (!$pending || count($pending['forms']) >= self::MAX_PENDING_FORMS) {
+            return $this->issueDecoyHandle($email);
+        }
+
+        $handle = $this->issueDecoyHandle($email); // the same entry; the form below makes it real
+        $pending['forms'][hash('sha256', $handle)] = $form + ['repeat' => true];
+        Cache::put(self::pendingKey($email), $pending, now()->addHours(self::PENDING_SIGNUP_HOURS));
+
+        return $handle;
+    }
+
     private static function handleKey(string $handle): string
     {
         return 'verify-email:handle:' . hash('sha256', $handle);
@@ -204,6 +249,11 @@ class RegisteredUserController extends Controller
     private static function pendingKey(string $email): string
     {
         return 'verify-email:pending:' . sha1(strtolower(trim($email)));
+    }
+
+    private static function pendingLockKey(string $email): string
+    {
+        return 'verify-email:pending-lock:' . sha1($email);
     }
 
     private static function mailCooldownKey(string $email): string
@@ -398,7 +448,8 @@ class RegisteredUserController extends Controller
                 'email' => $pending['email'],
                 'password' => $passwordHash,
                 'country' => $pending['country'],
-                'phone_number' => $pending['phone'],
+                // Again, for a form typed before /register checked it: never fail a proven sign-up.
+                'phone_number' => PhoneNumber::forAccount($pending['phone']),
                 'verification_token' => null,
                 'account_verification_code' => null,
                 'email_verified' => 1,

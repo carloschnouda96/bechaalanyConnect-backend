@@ -213,13 +213,14 @@ class Order extends Model
     /**
      * Approved, with no supplier order behind it and not delivered by hand. An order staff
      * marked delivered has no supplier id either, and stayed on the "never sent" list and in
-     * its counts for good.
+     * its counts for good. One the supplier refused was sent: what it waits for is its refund
+     * (OrdersNeedingStaff), never another purchase.
      */
     public function scopeNeverSentToSupplier($query)
     {
         return $query->where('statuses_id', self::STATUS_APPROVED)
             ->whereNull('external_order_id')
-            ->where(fn ($q) => $q->whereNull('external_status')->orWhere('external_status', '!=', 'completed'));
+            ->where(fn ($q) => $q->whereNull('external_status')->orWhereNotIn('external_status', ['completed', 'failed']));
     }
 
     /* End custom functions */

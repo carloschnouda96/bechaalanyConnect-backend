@@ -6,7 +6,8 @@ use App\Order;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
- * Paid, approved orders that are pending at a supplier and will not settle by themselves.
+ * Paid, approved orders that are pending at a supplier and will not settle by themselves, or
+ * that the supplier refused and whose refund did not go through.
  *
  * Supplier health used to list only ids starting `parked-`. An order a connector flagged for a
  * person (a usharez job `stopped`, a split credit order with one part failed, a panel order left
@@ -19,6 +20,7 @@ final class OrdersNeedingStaff
     public const REASON_PARKED = 'parked';
     public const REASON_FLAGGED = 'flagged';
     public const REASON_STUCK = 'stuck';
+    public const REASON_UNREFUNDED = 'unrefunded';
 
     /** Hours after which an order still pending at its supplier is shown to staff. */
     public static function stuckAfterHours(): int
@@ -30,8 +32,17 @@ final class OrdersNeedingStaff
     {
         return Order::query()
             ->where('orders.statuses_id', Order::STATUS_APPROVED)
-            ->where('orders.external_status', SupplierOrderResult::PENDING)
             ->when($source !== null, fn (Builder $q) => $q->where('orders.external_source', $source))
+            ->where(fn (Builder $q) => $q
+                // Refused is refunded in the same breath, so Approved here means it was not.
+                ->where('orders.external_status', SupplierOrderResult::FAILED)
+                ->orWhere(fn (Builder $pending) => self::pendingTooLong($pending)));
+    }
+
+    private static function pendingTooLong(Builder $query): Builder
+    {
+        return $query
+            ->where('orders.external_status', SupplierOrderResult::PENDING)
             ->where(function (Builder $q) {
                 $q->where('orders.external_order_id', 'like', SupplierOrderResult::PARKED_ID_PREFIX . '%')
                     // From when it was sent: an order that waited days for approval is not
@@ -55,6 +66,12 @@ final class OrdersNeedingStaff
     /** @return array{0: string, 1: string} [reason code, sentence for staff] */
     public static function reasonFor(Order $order): array
     {
+        if ($order->external_status === SupplierOrderResult::FAILED) {
+            return [self::REASON_UNREFUNDED, SupplierOrderFulfillment::heldForStaff($order)
+                ? 'The supplier refused it and the customer has not been refunded for this order. Not done automatically, because they may have been credited by hand on the balance page. Reject the order to refund them; if they already had the money back, take the amount off again there.'
+                : 'The supplier refused it and the customer has not been refunded yet. The refund is tried again every few minutes; rejecting the order also pays it.'];
+        }
+
         $flag = SupplierOrderResult::reviewReason($order->external_response);
 
         if ($flag !== null) {
