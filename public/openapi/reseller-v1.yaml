@@ -436,6 +436,15 @@ components:
             error: { code: not_found, message: "Order not found." }
     TooManyRequests:
       description: Rate limit exceeded. Wait for `Retry-After` seconds.
+      headers:
+        Retry-After:
+          description: Seconds until you can try again.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { code: rate_limited, message: "Too many attempts. Please wait a moment and try again." }
 
   schemas:
     Product:

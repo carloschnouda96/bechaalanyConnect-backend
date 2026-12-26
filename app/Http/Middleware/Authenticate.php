@@ -12,6 +12,7 @@ class Authenticate extends Middleware
      */
     protected function redirectTo(Request $request): ?string
     {
-        return $request->expectsJson() ? null : route('login');
+        // There is no login page to send anyone to: the API answers 401, the CMS has its own middleware.
+        return null;
     }
 }

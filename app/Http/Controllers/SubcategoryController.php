@@ -24,6 +24,7 @@ class SubcategoryController extends Controller
         $subcategories = Subcategory::where('is_active', 1)
             ->where('category_id', $category->id)
             ->shownAsLevel()
+            ->with('translations')
             ->orderBy('ht_pos')
             ->get();
 
@@ -33,6 +34,7 @@ class SubcategoryController extends Controller
                     ->where('category_id', $category->id)
                     ->where('show_products_in_category', 1);
             })
+            ->with(Product::textRelations())
             ->orderBy('ht_pos')
             ->get();
 

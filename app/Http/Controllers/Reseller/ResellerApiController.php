@@ -62,8 +62,9 @@ class ResellerApiController extends Controller
         // Only what this reseller's user type may see, and only their own tier prices.
         $products = Product::listableFor($audience)
             ->with(['variations' => fn ($q) => $q->sellable()->visibleToVariation($audience)
-                ->with(ProductsVariation::ownTierPrices($audience))
+                ->with(ProductsVariation::ownTierPrices($audience) + ['translations'])
                 ->orderBy('ht_pos')])
+            ->with(Product::textRelations())
             ->orderBy('ht_pos')
             ->get();
 
@@ -183,7 +184,7 @@ class ResellerApiController extends Controller
 
     private function ownOrders(User $user)
     {
-        return Order::where('users_id', $user->id)->with('product_variation.product');
+        return Order::where('users_id', $user->id)->with(['product_variation.translations', 'product_variation.product.translations']);
     }
 
     private function presentVariation(ProductsVariation $variation, User $user): array

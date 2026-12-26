@@ -94,6 +94,7 @@ return [
         'not_enabled' => 'API access is not enabled for your account. Contact us to enable it.',
         'limit' => 'You can have at most :max active API keys. Revoke one first.',
         'revoked' => 'API key revoked.',
+        'not_found' => 'API key not found.',
         'webhook_saved' => 'Webhook saved.',
         'webhook_removed' => 'Webhook removed.',
         'webhook_missing' => 'Set a webhook URL first.',

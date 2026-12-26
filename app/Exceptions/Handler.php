@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use App\Support\BlockedDelete;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
@@ -74,6 +75,8 @@ class Handler extends ExceptionHandler
          *
          *     { "message": "<safe, human-readable>", "code": "<machine-readable>" }
          *
+         * (the reseller API nests both under `error`, as its document says)
+         *
          * plus "errors" for 422 and a "ref" correlation id for 500s. `code` is what
          * the storefront branches on — e.g. insufficient_credits renders the user's
          * balance and an "Add credits" link instead of a bare toast.
@@ -117,46 +120,48 @@ class Handler extends ExceptionHandler
                 return null;
             }
 
-            return match (true) {
-                $e instanceof ValidationException => response()->json([
-                    'message' => $e->getMessage(),
-                    'code' => 'validation_failed',
-                    'errors' => $e->errors(),
-                ], $e->status),
+            $response = match (true) {
+                $e instanceof ValidationException => $this->apiError($request, 'validation_failed', $e->getMessage(), $e->status, [
+                    $this->isResellerApi($request) ? 'fields' : 'errors' => $e->errors(),
+                ]),
 
-                $e instanceof AuthenticationException => response()->json([
-                    'message' => __('auth.unauthenticated'),
-                    'code' => 'unauthenticated',
-                ], Response::HTTP_UNAUTHORIZED),
+                $e instanceof AuthenticationException => $this->apiError($request, 'unauthenticated', __('auth.unauthenticated'), Response::HTTP_UNAUTHORIZED),
 
-                $e instanceof AuthorizationException => response()->json([
-                    'message' => $e->getMessage() ?: __('api.errors.forbidden'),
-                    'code' => 'forbidden',
-                ], Response::HTTP_FORBIDDEN),
+                $e instanceof AuthorizationException => $this->apiError($request, 'forbidden', $e->getMessage() ?: __('api.errors.forbidden'), Response::HTTP_FORBIDDEN),
 
                 // findOrFail / firstOrFail are used throughout the controllers and
                 // previously surfaced as a raw framework 404 page.
                 $e instanceof ModelNotFoundException,
-                $e instanceof NotFoundHttpException => response()->json([
-                    'message' => __('api.errors.not_found'),
-                    'code' => 'not_found',
-                ], Response::HTTP_NOT_FOUND),
+                $e instanceof NotFoundHttpException => $this->apiError($request, 'not_found', __('api.errors.not_found'), Response::HTTP_NOT_FOUND),
 
-                $e instanceof TooManyRequestsHttpException => response()->json([
-                    'message' => __('api.errors.rate_limited'),
-                    'code' => 'rate_limited',
-                ], Response::HTTP_TOO_MANY_REQUESTS),
+                $e instanceof TooManyRequestsHttpException => $this->apiError($request, 'rate_limited', __('api.errors.rate_limited'), Response::HTTP_TOO_MANY_REQUESTS),
 
                 // abort(403) / abort(503, '…') and friends. The message on these is
                 // author-written, so it is safe to pass through.
-                $e instanceof HttpExceptionInterface => response()->json([
-                    'message' => $e->getMessage() ?: __('api.errors.http_error'),
-                    'code' => 'http_error',
-                ], $e->getStatusCode()),
+                $e instanceof HttpExceptionInterface => $this->apiError($request, 'http_error', $e->getMessage() ?: __('api.errors.http_error'), $e->getStatusCode()),
 
-                default => $this->renderUnexpected($e),
+                default => $this->renderUnexpected($request, $e),
             };
+
+            // Retry-After on a 429, Allow on a 405.
+            return $e instanceof HttpExceptionInterface ? $response->withHeaders($e->getHeaders()) : $response;
         });
+    }
+
+    /** `{message, code}` for the storefront; `{error: {code, message}}` for resellers (reseller-v1.yaml). */
+    private function apiError(Request $request, string $code, string $message, int $status, array $extra = []): JsonResponse
+    {
+        return response()->json(
+            $this->isResellerApi($request)
+                ? ['error' => ['code' => $code, 'message' => $message] + $extra]
+                : ['message' => $message, 'code' => $code] + $extra,
+            $status
+        );
+    }
+
+    private function isResellerApi(Request $request): bool
+    {
+        return $request->is('api/v1', 'api/v1/*');
     }
 
     /**
@@ -167,7 +172,7 @@ class Handler extends ExceptionHandler
      * The exception message is echoed back only when APP_DEBUG is on, so local
      * development still shows the cause.
      */
-    protected function renderUnexpected(Throwable $e)
+    protected function renderUnexpected(Request $request, Throwable $e): JsonResponse
     {
         $ref = (string) Str::uuid();
 
@@ -176,21 +181,17 @@ class Handler extends ExceptionHandler
             'exception' => $e,
         ]);
 
-        $payload = [
-            'message' => __('api.errors.unexpected'),
-            'code' => 'server_error',
-            'ref' => $ref,
-        ];
+        $extra = ['ref' => $ref];
 
         if (config('app.debug')) {
-            $payload['debug'] = [
+            $extra['debug'] = [
                 'exception' => get_class($e),
                 'message' => $e->getMessage(),
                 'file' => $e->getFile() . ':' . $e->getLine(),
             ];
         }
 
-        return response()->json($payload, Response::HTTP_INTERNAL_SERVER_ERROR);
+        return $this->apiError($request, 'server_error', __('api.errors.unexpected'), Response::HTTP_INTERNAL_SERVER_ERROR, $extra);
     }
 
     /**

@@ -27,7 +27,7 @@ class KycController extends Controller
         $user = $request->user();
 
         if (in_array((int) $user->verification_statuses_id, self::ALREADY_SUBMITTED, true)) {
-            return response()->json(['message' => __('api.kyc.already_submitted')], 409);
+            return response()->json(['message' => __('api.kyc.already_submitted'), 'code' => 'kyc_already_submitted'], 409);
         }
 
         $request->validate([
@@ -70,7 +70,7 @@ class KycController extends Controller
         if ($previous === null) {
             $this->deleteDocuments($documents);
 
-            return response()->json(['message' => __('api.kyc.already_submitted')], 409);
+            return response()->json(['message' => __('api.kyc.already_submitted'), 'code' => 'kyc_already_submitted'], 409);
         }
 
         // A rejected user resubmitting used to leave their previous three files

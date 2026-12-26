@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\FixedSetting;
 use App\Order;
+use App\Product;
 use App\Services\Orders\OrderPlacement;
 use App\Services\Orders\OrderPlacementException;
 use App\Services\Suppliers\Connectors\UsharezConnector;
@@ -41,7 +42,9 @@ class OrderController extends Controller
             ->with([
                 // Order pages never read the tier table, and it lists every user type's price.
                 'product_variation' => fn ($q) => $q->without('priceVariations'),
+                'product_variation.translations',
                 'product_variation.product',
+                ...Product::textRelations('product_variation.product.'),
                 // Column-restricted on purpose. Order::users() resolves to App\User,
                 // which had no $hidden, so loading the whole row put the bcrypt
                 // password hash and the live password_reset_token into every page of
@@ -83,7 +86,9 @@ class OrderController extends Controller
             ->with([
                 // Order pages never read the tier table, and it lists every user type's price.
                 'product_variation' => fn ($q) => $q->without('priceVariations'),
+                'product_variation.translations',
                 'product_variation.product',
+                ...Product::textRelations('product_variation.product.'),
                 // Same allow-list as getUserOrders — this response feeds the same
                 // receipt PDF, which is the only consumer of these customer fields.
                 'users:id,username,email,phone_number,country,business_location,business_name',

@@ -44,6 +44,7 @@ class SearchController extends Controller
                 $query->where('locale', app()->getLocale())
                     ->where('name', 'like', '%' . $term . '%');
             })
+            ->with(Product::textRelations())
             ->orderBy('ht_pos')
             ->limit($limit)
             ->get();

@@ -350,7 +350,7 @@ class NotificationController extends Controller
                 ->first();
 
             if (!$notification) {
-                return response()->json(['error' => __('api.notifications.not_found')], 404);
+                return response()->json(['message' => __('api.notifications.not_found'), 'code' => 'not_found'], 404);
             }
 
             // Delete the notification
@@ -477,7 +477,7 @@ class NotificationController extends Controller
             ->first();
 
         if (!$notification) {
-            return response()->json(['error' => __('api.notifications.not_found')], 404);
+            return response()->json(['message' => __('api.notifications.not_found'), 'code' => 'not_found'], 404);
         }
 
         // Mark as read if not already

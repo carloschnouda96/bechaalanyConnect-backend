@@ -29,7 +29,7 @@ class ProductController extends Controller
                 $q2->where('slug', $category_slug);
             });
             $query->where('slug', $subcategory_slug);
-        })->orderBy('ht_pos')->get();
+        })->with(Product::textRelations())->orderBy('ht_pos')->get();
 
         return response()->json([
             'products' => $products,
@@ -54,7 +54,7 @@ class ProductController extends Controller
         // exactly like one that is out of stock. Only the viewer's own tier prices ship.
         $product_variations = ProductsVariation::sellable()
             ->visibleTo($audience)
-            ->with(ProductsVariation::ownTierPrices($audience))
+            ->with(ProductsVariation::ownTierPrices($audience) + ['translations', ...Product::textRelations('product.')])
             ->whereHas('product', function ($query) use ($slug) {
                 $query->where('slug', $slug);
             })
@@ -67,7 +67,7 @@ class ProductController extends Controller
                 }
             });
         $product = Product::sellable()->visibleTo($audience)->where('slug', $slug)
-            ->with(['related_products' => fn ($query) => $query->listableFor($audience)])
+            ->with(['related_products' => fn ($query) => $query->listableFor($audience)->with(Product::textRelations())])
             ->with('product_type')
             ->firstOrFail();
 

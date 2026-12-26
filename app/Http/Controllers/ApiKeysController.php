@@ -106,7 +106,7 @@ class ApiKeysController extends Controller
 
         return $revoked
             ? response()->json(['message' => __('api.api_keys.revoked')])
-            : response()->json(['message' => __('api.orders.not_found'), 'code' => 'not_found'], 404);
+            : response()->json(['message' => __('api.api_keys.not_found'), 'code' => 'not_found'], 404);
     }
 
     /**

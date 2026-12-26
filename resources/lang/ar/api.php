@@ -90,6 +90,7 @@ return [
         'not_enabled' => 'الوصول إلى واجهة API غير مفعّل لحسابك. تواصل معنا لتفعيله.',
         'limit' => 'يمكنك امتلاك :max مفاتيح API نشطة كحد أقصى. ألغِ أحدها أولاً.',
         'revoked' => 'تم إلغاء مفتاح API.',
+        'not_found' => 'لم يتم العثور على مفتاح API.',
         'webhook_saved' => 'تم حفظ الـ Webhook.',
         'webhook_removed' => 'تم حذف الـ Webhook.',
         'webhook_missing' => 'أضف رابط Webhook أولاً.',

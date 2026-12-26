@@ -152,7 +152,11 @@ class User extends Authenticatable
         // Without the tier table: it lists every user type's price for the variation, and this
         // relation ships on login, the profile and the profile update.
         return $this->hasMany('App\Order', 'users_id')
-            ->with(['product_variation' => fn ($q) => $q->without('priceVariations'), 'product_variation.product'])
+            ->with([
+                'product_variation' => fn ($q) => $q->without('priceVariations'),
+                'product_variation.translations',
+                ...\App\Product::textRelations('product_variation.product.'),
+            ])
             ->orderBy('created_at', 'desc');
     }
 
