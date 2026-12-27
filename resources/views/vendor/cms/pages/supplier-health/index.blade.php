@@ -268,7 +268,7 @@
                                     {{ data_get($purchase->snapshot, 'ProductName', $purchase->product_id) }}
                                     <br><small class="text-muted">{{ $purchase->family }}</small>
                                 </td>
-                                <td>{{ optional($purchase->created_at)->format('Y-m-d H:i') }}</td>
+                                <td>{{ optional($purchase->request_at ?? $purchase->created_at)->format('Y-m-d H:i') }}</td>
                                 <td>
                                     @forelse ($candidates as $candidate)
                                         <div class="d-flex align-items-center mb-1">

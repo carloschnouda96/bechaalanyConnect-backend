@@ -304,8 +304,7 @@ class BycelConnector implements SupplierConnector, PartialCatalogAware
             // Auth / IP / rate limit: the request was rejected at the gate, so nothing was
             // bought. Mark the intent dead and clear what openIntent() pre-wrote: left in place,
             // fulfill() would skip every retry and the next poll would refund the customer.
-            $this->ledger->markFailed($purchase, 'not sent: ' . $e->getMessage());
-            $this->ledger->releaseOrder($order, $family);
+            $this->ledger->refuse($order, $purchase, $family, 'not sent: ' . $e->getMessage());
             throw $e;
         }
 
@@ -469,6 +468,14 @@ class BycelConnector implements SupplierConnector, PartialCatalogAware
 
         if (in_array($purchase->state, [BycelPurchase::STATE_ABANDONED, BycelPurchase::STATE_FAILED], true)) {
             return new SupplierOrderResult($order->external_order_id, SupplierOrderResult::FAILED, $rawStored);
+        }
+
+        // Its request may still be open. A report row can appear before the reply does, and
+        // judging it now would offer staff a refund for something being bought at this moment.
+        if ($purchase->state === BycelPurchase::STATE_SENT
+            && $purchase->response_at === null
+            && $purchase->request_at?->addSeconds((int) config('services.bycel.timeout_post', 60) + 30)->isFuture()) {
+            return new SupplierOrderResult($order->external_order_id, $stored, $rawStored);
         }
 
         return $this->settle($order, $purchase, $this->resolver->resolve($purchase, 1), $rawStored);

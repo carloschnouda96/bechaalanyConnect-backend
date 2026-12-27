@@ -30,7 +30,8 @@ class BycelPurchaseLedger
     public function findOpenOlderThan(int $minutes, int $limit = 50)
     {
         return BycelPurchase::where('state', BycelPurchase::STATE_SENT)
-            ->where('created_at', '<=', Carbon::now()->subMinutes($minutes))
+            // From the last try: a retry keeps its row, and may be in flight right now.
+            ->whereRaw('COALESCE(request_at, created_at) <= ?', [Carbon::now()->subMinutes($minutes)])
             ->orderBy('id')
             ->limit($limit)
             ->get();
@@ -147,6 +148,20 @@ class BycelPurchaseLedger
             $order->external_order_id = null;
             $order->external_status = null;
         }
+    }
+
+    /**
+     * Bycel refused the request, so nothing was bought: close the purchase and release its order
+     * for the next try, together. A poll between the two saw a dead purchase whose order was
+     * still held, which reads as "refused for good", and refunded it. Order row first, as
+     * everywhere.
+     */
+    public function refuse(Order $order, BycelPurchase $purchase, string $family, string $reason): void
+    {
+        DB::transaction(function () use ($order, $purchase, $family, $reason) {
+            $this->releaseOrder($order, $family);
+            $this->markFailed($purchase, $reason);
+        });
     }
 
     public function recordResponse(BycelPurchase $purchase, string $result): void

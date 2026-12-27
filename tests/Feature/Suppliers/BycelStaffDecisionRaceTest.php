@@ -33,6 +33,8 @@ class BycelStaffDecisionRaceTest extends TestCase
     private string $duringPath = '';
 
     private int $answer = 200;
+    private array $report = [['MerchantPurchaseId' => 100]];
+    private ?string $duringState = null;
 
     protected function setUp(): void
     {
@@ -66,10 +68,11 @@ class BycelStaffDecisionRaceTest extends TestCase
                 return Http::response([[
                     'ProductId' => '11', 'ProductName' => 'Alfa 5', 'BuyVoucherEnabled' => 'E',
                     'DirectRechargeEnabled' => 'E', 'IsActive' => true, 'MaxSalesQtyPerDay' => 0,
+                    'FinalSellingPrice_LBP' => 1000, 'FacePrice_USD' => 5,
                 ]]);
             }
             if (str_contains($path, 'last_pin_report')) {
-                return Http::response([['MerchantPurchaseId' => 100]]);
+                return Http::response($this->report);
             }
 
             $this->purchases++;
@@ -193,6 +196,122 @@ class BycelStaffDecisionRaceTest extends TestCase
 
         $this->assertSame(0, $this->purchases, 'a refunded order was bought');
         $this->assertNull($order->refresh()->external_order_id);
+    }
+
+    public static function latePolls(): array
+    {
+        return ['the poll, listed during the request' => [false], 'bycel:reconcile, which reads the order after the refusal' => [true]];
+    }
+
+    /** A 401 proves nothing was bought: the order waits for the job's next try, it is not refunded. */
+    #[DataProvider('latePolls')]
+    public function test_a_poll_that_meets_a_refused_purchase_leaves_the_order_to_the_retry(bool $reconcile): void
+    {
+        $order = $this->order('recharge');
+        $this->answer = 401;
+        $this->duringPath = 'direct_recharge';
+        $listed = null;
+        $this->during = function () use (&$listed, $order) {
+            $listed = Order::find($order->id);
+        };
+        $this->attempt($order);
+        $this->assertSame('pending', $listed->external_status);
+
+        app(SupplierOrderFulfillment::class)->refreshStatus($reconcile ? Order::find($order->id) : $listed);
+
+        $order->refresh();
+        $this->assertSame(Order::STATUS_APPROVED, (int) $order->statuses_id);
+        $this->assertNull($order->external_status);
+        $this->assertNull($order->external_order_id);
+        $this->assertSame(0.0, (float) User::find($order->users_id)->credits_balance);
+
+        $this->answer = 200;
+        $this->attempt($order);
+        $this->assertSame(2, $this->purchases, 'the retry buys it once');
+        $this->assertSame(BycelPurchase::STATE_DELIVERED, BycelPurchase::where('order_id', $order->id)->value('state'));
+    }
+
+    /** The late poll judged the first try; the second one, with the same id, is on its way. */
+    public function test_a_verdict_on_an_earlier_try_does_not_touch_the_one_in_flight(): void
+    {
+        $order = $this->order('voucher');
+        $this->answer = 401;
+        $this->duringPath = 'buy_voucher';
+        $listed = null;
+        $this->during = function () use (&$listed, $order) {
+            $listed = Order::find($order->id);
+        };
+        $this->attempt($order);
+
+        $this->travel(2)->minutes();
+        $this->answer = 200;
+        // The purchase was read as refused a moment before the second try re-opened it.
+        $connector = \Mockery::mock(app(SupplierRegistry::class)->get('bycel'));
+        $connector->shouldReceive('checkOrder')->andReturn(new \App\Services\Suppliers\SupplierOrderResult($listed->external_order_id, 'failed', []));
+        $registry = \Mockery::mock(SupplierRegistry::class);
+        $registry->shouldReceive('get')->andReturn($connector);
+        $this->during = fn () => (new SupplierOrderFulfillment($registry))->refreshStatus($listed);
+        $this->attempt($order);
+
+        $order->refresh();
+        $this->assertSame(Order::STATUS_APPROVED, (int) $order->statuses_id);
+        $this->assertSame(0.0, (float) User::find($order->users_id)->credits_balance);
+        $this->assertNotSame('failed', $order->external_status);
+    }
+
+    /** The refusal is written in one go: a poll between two writes saw a dead purchase still held. */
+    public function test_a_refused_purchase_and_its_order_are_released_together(): void
+    {
+        $order = $this->order('recharge');
+        $this->answer = 401;
+        $levels = [];
+        DB::listen(function ($query) use (&$levels) {
+            if (preg_match('~^update .(bycel_purchases|orders). set .*(state|external_order_id)~', $query->sql)
+                && (in_array('failed', $query->bindings, true) || str_contains($query->sql, '`external_order_id` = ? and'))) {
+                $levels[] = DB::transactionLevel();
+            }
+        });
+
+        $this->attempt($order);
+
+        $this->assertNotEmpty($levels);
+        // The test itself is one transaction, so inside another means level 2.
+        $this->assertSame([2], array_values(array_unique($levels)));
+    }
+
+    /** A row can show up before the reply. Called ambiguous, it was offered for a refund mid-purchase. */
+    public function test_a_poll_does_not_judge_a_purchase_whose_request_is_still_open(): void
+    {
+        $order = $this->order('voucher');
+        $this->duringPath = 'buy_voucher';
+        $this->report = [['MerchantPurchaseId' => 100]];
+        $this->during = function () use ($order) {
+            $this->report = [
+                ['MerchantPurchaseId' => 101, 'Qty' => 1, 'PinCode' => 'P', 'DirectRecharge' => '', 'FinalSellingPrice_LBP' => 1000, 'FacePrice_USD' => 5],
+                ['MerchantPurchaseId' => 100],
+            ];
+            app(SupplierOrderFulfillment::class)->refreshStatus(Order::find($order->id));
+            $this->duringState = BycelPurchase::where('order_id', $order->id)->value('state');
+        };
+
+        $this->attempt($order);
+
+        $this->assertSame(BycelPurchase::STATE_SENT, $this->duringState);
+        // Once the request is over the row is judged as before: one match proves nothing.
+        $this->assertSame(BycelPurchase::STATE_AMBIGUOUS, BycelPurchase::where('order_id', $order->id)->value('state'));
+    }
+
+    public function test_reconcile_counts_from_the_last_try(): void
+    {
+        $order = $this->order('voucher');
+        $this->attempt($order);
+        DB::table('bycel_purchases')->where('order_id', $order->id)->update(['state' => 'sent', 'created_at' => now()->subHours(2)]);
+        $ledger = app(BycelPurchaseLedger::class);
+
+        $this->assertCount(0, $ledger->findOpenOlderThan(15));
+
+        DB::table('bycel_purchases')->where('order_id', $order->id)->update(['request_at' => now()->subMinutes(20)]);
+        $this->assertCount(1, $ledger->findOpenOlderThan(15));
     }
 
     /** The hourly alarm counts from the send, as the Supplier health list does. */

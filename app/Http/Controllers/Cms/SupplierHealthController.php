@@ -118,7 +118,8 @@ class SupplierHealthController extends Controller
             ->orWhere(fn ($q) => $q
                 ->where('state', BycelPurchase::STATE_SENT)
                 ->whereNull('merchant_purchase_id')
-                ->where('created_at', '<', now()->subHour())
+                // From the last try: a retry keeps its row and may be in flight right now.
+                ->whereRaw('COALESCE(request_at, created_at) < ?', [now()->subHour()])
                 ->whereIn('order_id', Order::withoutGlobalScope('cms_draft_flag')
                     ->where('statuses_id', Order::STATUS_APPROVED)
                     ->where('external_status', SupplierOrderResult::PENDING)
@@ -176,6 +177,7 @@ class SupplierHealthController extends Controller
             return back()->with('success', $e->getMessage());
         }
 
+        $note = '';
         $order = Order::withoutGlobalScope('cms_draft_flag')->find($record->order_id);
         if ($order) {
             $pin = trim((string) ($live['PinCode'] ?? ''));
@@ -188,17 +190,23 @@ class SupplierHealthController extends Controller
             // Recorded as delivered, and the customer told if the order is still Approved.
             // On a Rejected order it only records the PIN and COMPLETED, so staff can
             // reconcile it and re-approve.
-            app(SupplierOrderFulfillment::class)->markCompleted(
-                $order,
-                'bycel_claim',
-                true,
-                auth('admin')->id(),
-                $codeHtml,
-                $record->family . ':' . $merchantPurchaseId
-            );
+            $fulfillment = app(SupplierOrderFulfillment::class);
+            $supplierId = $record->family . ':' . $merchantPurchaseId;
+            $recorded = $fulfillment->markCompleted($order, 'bycel_claim', true, auth('admin')->id(), $codeHtml, $supplierId);
+
+            // Nothing was recorded: the order was already marked delivered, perhaps without a
+            // code. This row is now used up, so its code must end up somewhere staff can see.
+            if (!$recorded && $codeHtml !== null) {
+                $note = match ($fulfillment->addCodeToDelivered($order, $codeHtml, $supplierId)) {
+                    'stored' => ' It was already marked delivered without a code: the code is on the order now. The customer was not told again.',
+                    'same' => ' The order already had this code.',
+                    'kept' => " The order already has another code, so this one was not given to the customer: {$pin}",
+                    default => " Its code could not be stored on the order: {$pin}",
+                };
+            }
         }
 
-        return back()->with('success', "Bycel row {$merchantPurchaseId} assigned to order #{$record->order_id}.");
+        return back()->with('success', "Bycel row {$merchantPurchaseId} assigned to order #{$record->order_id}.{$note}");
     }
 
     /**

@@ -13,6 +13,7 @@ use App\Services\Suppliers\Contracts\ParksBeforeWrite;
 use App\Services\Suppliers\Contracts\SupplierConnector;
 use App\Services\Suppliers\ExchangeRate;
 use App\Services\Suppliers\SupplierApiException;
+use App\Services\Suppliers\SupplierOrderFulfillment;
 use App\Services\Suppliers\SupplierOrderResult;
 use App\Services\Suppliers\SupplierProduct;
 use App\Services\Umanage\UmanageBusinessException;
@@ -514,6 +515,14 @@ class UmanageConnector implements SupplierConnector, PartialCatalogAware, ParksB
                 throw new UmanageBusinessException(
                     "U-Manage products are sold one per order (order #{$order->id} requested {$order->quantity})."
                 );
+            }
+
+            // With no store pinned the first call of each process asks U-Manage which one to use.
+            // Hidden inside the purchase call, that left seconds in which staff could settle the
+            // order and still have it bought: ask first, then look at the order again.
+            if (!$this->client->knowsStore()) {
+                $this->client->storeId();
+                SupplierOrderFulfillment::assertStillToSend($order);
             }
 
             return $this->parkWhenUnidentified($order, match ($family) {
