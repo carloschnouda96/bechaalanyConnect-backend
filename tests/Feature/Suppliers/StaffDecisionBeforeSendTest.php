@@ -254,4 +254,171 @@ class StaffDecisionBeforeSendTest extends TestCase
         $this->assertSame('completed', $order->refresh()->external_status);
         $this->assertSame([$order->id], $reports);
     }
+
+    /** @return int[] the orders reported as possibly paid for twice while $run ran */
+    private function paidTwiceAlarms(\Closure $run): array
+    {
+        $reports = [];
+        Log::listen(function ($log) use (&$reports) {
+            if ($log->level === 'critical' && str_contains($log->message, 'may have paid for it twice')) {
+                $reports[] = $log->context['order_id'];
+            }
+        });
+        $run();
+
+        return $reports;
+    }
+
+    /** A status check can see the purchase before the reply to it arrives: that is one purchase. */
+    public function test_a_poll_that_sees_the_purchase_first_is_not_reported_as_a_second_one(): void
+    {
+        $order = $this->order('swift', '77', Product::TYPE_USER_ID);
+        $this->duringPath = 'swift.test';
+        $this->during = fn () => $this->fulfillmentAnswering('completed')->refreshStatus(Order::find($order->id));
+
+        $this->assertSame([], $this->paidTwiceAlarms(fn () => $this->attempt($order)));
+
+        $this->assertSame(1, $this->purchases);
+        $this->assertSame('completed', $order->refresh()->external_status);
+    }
+
+    /** Assign puts this very purchase on the order. Delivered by hand is something else. */
+    public function test_only_a_delivery_by_hand_is_reported_as_a_second_purchase(): void
+    {
+        foreach (['voucher:888' => false, null => true] as $supplierId => $alarm) {
+            $order = $this->order('swift', '77', Product::TYPE_USER_ID);
+            $this->duringPath = 'swift.test';
+            $this->during = fn () => app(SupplierOrderFulfillment::class)->recordDelivery(Order::find($order->id), null, $supplierId ?: null);
+
+            $this->assertSame($alarm ? [$order->id] : [], $this->paidTwiceAlarms(fn () => $this->attempt($order)));
+        }
+    }
+
+    /** A status check that finished in between must not hide that staff had delivered it. */
+    public function test_a_poll_after_a_delivery_by_hand_does_not_silence_the_report(): void
+    {
+        $order = $this->order('swift', '77', Product::TYPE_USER_ID);
+        $this->duringPath = 'swift.test';
+        $this->during = function () use ($order) {
+            $polled = Order::find($order->id);
+            $this->staff('deliver', $order);
+            $this->fulfillmentAnswering('completed', ['state' => 'done'])->refreshStatus($polled);
+        };
+
+        $this->assertSame([$order->id], $this->paidTwiceAlarms(fn () => $this->attempt($order)));
+    }
+
+    /** The engine with a supplier whose status check gives this answer. */
+    private function fulfillmentAnswering(string $status, array $raw = []): SupplierOrderFulfillment
+    {
+        $connector = \Mockery::mock(\App\Services\Suppliers\Contracts\SupplierConnector::class);
+        $connector->shouldReceive('checkOrder')->andReturnUsing(
+            fn (Order $o) => new \App\Services\Suppliers\SupplierOrderResult($o->external_order_id, $status, $raw)
+        );
+        $registry = \Mockery::mock(SupplierRegistry::class);
+        $registry->shouldReceive('get')->andReturn($connector);
+
+        return new SupplierOrderFulfillment($registry);
+    }
+
+    public static function settled(): array
+    {
+        return [
+            'rejected' => [['statuses_id' => Order::STATUS_REJECTED], false],
+            'delivered by hand' => [['external_status' => 'completed'], false],
+            'approved and unsent' => [[], true],
+            'sent, outcome unknown' => [['external_status' => 'pending', 'external_order_id' => 'parked-x'], true],
+            'refused, refund not paid' => [['external_status' => 'failed'], true],
+        ];
+    }
+
+    /** The last try can end because staff settled the order. That is not a forgotten order. */
+    #[DataProvider('settled')]
+    public function test_the_last_try_alarms_only_for_an_order_still_waiting(array $state, bool $alarm): void
+    {
+        $order = $this->order('swift', '77', Product::TYPE_USER_ID);
+        DB::table('orders')->where('id', $order->id)->update($state + ['updated_at' => now()]);
+
+        $this->assertSame($alarm ? [$order->id] : [], $this->neverPlacedAlarms($order->id));
+    }
+
+    public function test_the_last_try_alarms_for_an_order_it_cannot_read(): void
+    {
+        $this->assertSame([999999999], $this->neverPlacedAlarms(999999999));
+    }
+
+    private function neverPlacedAlarms(int $orderId): array
+    {
+        $reports = [];
+        Log::listen(function ($log) use (&$reports) {
+            if ($log->level === 'critical' && str_contains($log->message, 'never placed after every retry')) {
+                $reports[] = $log->context['order_id'];
+            }
+        });
+        (new \App\Jobs\FulfillSupplierOrderJob($orderId))->failed(new SupplierApiException('settled'));
+
+        return $reports;
+    }
+
+    /** If this order's purchase lock is ever lost, the row itself still stops a second purchase. */
+    public function test_an_order_another_worker_sent_after_the_check_is_not_sent_again(): void
+    {
+        $order = $this->order('swift', '77', Product::TYPE_USER_ID);
+        $done = false;
+        $claims = [];
+        DB::listen(function ($query) use (&$done, &$claims, $order) {
+            if (!$done && preg_match('~^select .id., .statuses_id., .external_order_id., .external_status. from .orders.~', $query->sql)) {
+                $done = true;
+                DB::table('orders')->where('id', $order->id)->update(['external_order_id' => 'other-worker', 'external_status' => 'pending']);
+            } elseif ($done && str_starts_with($query->sql, 'select * from `orders`')) {
+                $claims[] = $query->sql;
+            }
+        });
+
+        $this->attempt($order);
+
+        $this->assertTrue($done, 'the check was not seen');
+        $this->assertSame(0, $this->purchases);
+        $this->assertSame('other-worker', $order->refresh()->external_order_id);
+        $this->assertStringContainsString('for update', $claims[0] ?? '', 'checked without the row lock');
+    }
+
+    public static function connectorsThatRead(): array
+    {
+        return [
+            'topupapp' => ['topupapp', '4001', Product::TYPE_USER_ID, '/products/'],
+            'umanage' => ['umanage', 'bundle:5', Product::TYPE_PHONE, '/stores'],
+        ];
+    }
+
+    #[DataProvider('connectorsThatRead')]
+    public function test_a_purchase_that_is_no_longer_this_ones_is_not_sent(string $key, string $externalId, int $type, string $path): void
+    {
+        $order = $this->order($key, $externalId, $type);
+        $this->duringPath = $path;
+        $this->during = fn () => DB::table('orders')->where('id', $order->id)->update(['external_order_id' => 'other-worker']);
+
+        $this->attempt($order);
+
+        $this->assertNull($this->during, 'the supplier was never read');
+        $this->assertSame(0, $this->purchases);
+        $this->assertSame('other-worker', $order->refresh()->external_order_id);
+    }
+
+    /** Same second, other supplier id: the answer is about a purchase the order no longer holds. */
+    public function test_a_poll_about_another_supplier_id_writes_nothing(): void
+    {
+        $order = $this->order('swift', '77', Product::TYPE_USER_ID);
+        $sent = ['external_status' => 'pending', 'supplier_sent_at' => now()->startOfSecond()];
+        DB::table('orders')->where('id', $order->id)->update(['external_order_id' => 'first'] + $sent);
+        $polled = Order::find($order->id);
+        DB::table('orders')->where('id', $order->id)->update(['external_order_id' => 'second'] + $sent);
+
+        $this->fulfillmentAnswering('failed')->refreshStatus($polled);
+
+        $order->refresh();
+        $this->assertSame('pending', $order->external_status);
+        $this->assertSame(Order::STATUS_APPROVED, (int) $order->statuses_id);
+        $this->assertSame(0.0, (float) User::find($order->users_id)->credits_balance);
+    }
 }

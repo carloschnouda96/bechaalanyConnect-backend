@@ -208,4 +208,27 @@ class BycelManualDecisionGuardTest extends TestCase
         $this->assertSame(BycelPurchase::STATE_SENT, $reopened->state);
         $this->assertEquals(200, $reopened->watermark_id);
     }
+
+    public static function typedCodes(): array
+    {
+        return [
+            'spaces' => ['<ul><li>PIN 888</li></ul>', true],
+            'other dashes and a word' => ['<ul><li>Code: P-I-N 8 8 8</li></ul>', true],
+            'on the second line' => ['<ul><li>Alfa $5</li><li>PIN 888</li></ul>', true],
+            'a longer code' => ['<ul><li>PIN-8881</li></ul>', false],
+            'only half of it' => ['<ul><li>888</li></ul>', false],
+            'two codes that read like it together' => ['<ul><li>PIN</li><li>888</li></ul>', false],
+        ];
+    }
+
+    /** Staff type a code in groups. Called "another code", it could be given to somebody else. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('typedCodes')]
+    public function test_the_same_code_in_other_groups_is_recognised(string $stored, bool $same): void
+    {
+        [$order, $message] = $this->assign($stored);
+
+        $this->assertSame($stored, $order->code);
+        $this->assertSame($same, !array_key_exists('unused_code', (array) $order->external_response));
+        $this->assertStringContainsString($same ? 'already had this code' : 'not given to the customer', $message);
+    }
 }

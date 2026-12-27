@@ -47,6 +47,9 @@ final class PhoneNumber
             }
         }
 
+        // "+961 03 …": the 0 is only dialled inside Lebanon. Other countries can need theirs.
+        $digits = preg_replace('/^9610+/', '961', $digits);
+
         return strlen($digits) >= 8 && strlen($digits) <= 15 ? '+' . $digits : null;
     }
 

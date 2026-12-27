@@ -27,6 +27,12 @@ class SupplierOrderResult
     /** Key in `raw` for a code the supplier delivered after the order already had another one. */
     public const UNUSED_CODE = 'unused_code';
 
+    /**
+     * Key in `raw` when a person, not the supplier, recorded the delivery. A purchase that is
+     * accepted after that is a second one; seen first by a status check, it is the same one.
+     */
+    public const BY_HAND = 'delivered_by_hand';
+
     /** NEEDS_REVIEW plus the per-connector flags that came before it. */
     public const REVIEW_KEYS = [
         self::NEEDS_REVIEW,

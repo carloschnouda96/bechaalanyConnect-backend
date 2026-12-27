@@ -33,6 +33,7 @@ class BycelStaffDecisionRaceTest extends TestCase
     private string $duringPath = '';
 
     private int $answer = 200;
+    private string $result = 'OK';
     private array $report = [['MerchantPurchaseId' => 100]];
     private ?string $duringState = null;
 
@@ -78,7 +79,7 @@ class BycelStaffDecisionRaceTest extends TestCase
             $this->purchases++;
 
             return $this->answer === 200
-                ? Http::response([['Result' => 'OK']])
+                ? Http::response([['Result' => $this->result]])
                 : Http::response([['Result' => 'refused']], $this->answer);
         });
     }
@@ -337,5 +338,42 @@ class BycelStaffDecisionRaceTest extends TestCase
         $this->artisan('1xpanel:check-orders');
         $this->assertSame([[$order->id]], $alarms);
         $this->assertTrue(OrdersNeedingStaff::query('1xpanel')->whereKey($order->id)->exists());
+    }
+
+    public static function newerOutcomes(): array
+    {
+        return [
+            'refused and refunded' => [200, 'ERR', 'failed', 'bycel_error', Order::STATUS_REJECTED, 25.0],
+            'outcome unknown' => [500, 'OK', 'pending', 'bycel_indeterminate', Order::STATUS_APPROVED, 0.0],
+        ];
+    }
+
+    /** The poll read the purchase while its request was open, and writes after the job is done. */
+    #[DataProvider('newerOutcomes')]
+    public function test_a_late_poll_does_not_erase_a_newer_outcome(int $answer, string $result, string $status, string $reason, int $orderStatus, float $balance): void
+    {
+        $order = $this->order('recharge');
+        [$this->answer, $this->result] = [$answer, $result];
+        $this->duringPath = 'direct_recharge';
+        $listed = $late = null;
+        $bycel = app(SupplierRegistry::class)->get('bycel');
+        $this->during = function () use (&$listed, &$late, $order, $bycel) {
+            $listed = Order::find($order->id);
+            $late = $bycel->checkOrder($listed);
+        };
+        $this->attempt($order);
+        $this->assertSame('pending', $late->status);
+
+        $connector = \Mockery::mock($bycel);
+        $connector->shouldReceive('checkOrder')->andReturn($late);
+        $registry = \Mockery::mock(SupplierRegistry::class);
+        $registry->shouldReceive('get')->andReturn($connector);
+        (new SupplierOrderFulfillment($registry))->refreshStatus($listed);
+
+        $order->refresh();
+        $this->assertSame($status, $order->external_status);
+        $this->assertArrayHasKey($reason, (array) $order->external_response);
+        $this->assertSame($orderStatus, (int) $order->statuses_id);
+        $this->assertSame($balance, (float) User::find($order->users_id)->credits_balance);
     }
 }

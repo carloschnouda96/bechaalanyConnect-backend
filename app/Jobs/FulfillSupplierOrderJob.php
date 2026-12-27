@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Order;
 use App\Services\Suppliers\SupplierOrderFulfillment;
+use App\Services\Suppliers\SupplierOrderResult;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -101,6 +102,14 @@ class FulfillSupplierOrderJob implements ShouldQueue
     /** The customer has paid and nothing was placed. Supplier health lists it for staff. */
     public function failed(\Throwable $e): void
     {
+        // The last try can end because staff rejected the order or delivered it by hand meanwhile.
+        // An order that cannot be read is still reported.
+        $order = rescue(fn () => Order::withoutGlobalScope('cms_draft_flag')->withTrashed()->find($this->orderId));
+        if ($order && ((int) $order->statuses_id !== Order::STATUS_APPROVED
+            || $order->external_status === SupplierOrderResult::COMPLETED)) {
+            return;
+        }
+
         Log::critical('Supplier order was never placed after every retry', [
             'order_id' => $this->orderId,
             'error' => $e->getMessage(),

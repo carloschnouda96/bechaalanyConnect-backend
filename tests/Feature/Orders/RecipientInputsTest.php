@@ -194,4 +194,19 @@ class RecipientInputsTest extends TestCase
 
         $this->assertSame($link, Order::where('users_id', $user->id)->firstOrFail()->recipient_user);
     }
+
+    /** Typed with the country code and the 0 as well, it was stored and sent with one digit too many. */
+    public function test_a_lebanese_number_with_country_code_and_zero_is_the_same_number(): void
+    {
+        foreach (['+961 03 480 757', '+961 (0)3 480 757', '0096103480757', '96103480757', '+٩٦١ ٠٣ ٤٨٠ ٧٥٧'] as $typed) {
+            $this->assertSame('+9613480757', PhoneNumber::toE164($typed), $typed);
+        }
+        $this->assertSame('+96171123456', PhoneNumber::toE164('+961 071 123 456'));
+        $this->assertSame('+390612345678', PhoneNumber::toE164('+39 06 1234 5678'), 'an Italian number keeps its 0');
+        $this->assertNull(PhoneNumber::toE164('+961 0000 123'), 'too short once the zeros are gone');
+
+        $user = $this->buyer();
+        $this->order($user, $this->whatsappVariation(), ['recipient_user' => '+961 03 480 757'])->assertCreated();
+        $this->assertSame('+9613480757', Order::latest('id')->first()->recipient_user);
+    }
 }

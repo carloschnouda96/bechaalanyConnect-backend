@@ -186,15 +186,22 @@ class OrderStatusRaceTest extends TestCase
         $this->assertStringNotContainsString('CODE', $told[0]);
     }
 
-    public function test_the_same_code_from_both_sides_raises_nothing(): void
+    public static function samePin(): array
+    {
+        return [['PIN-1'], ['PIN 1'], ['Code: P I N 1']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('samePin')]
+    public function test_the_same_code_from_both_sides_raises_nothing(string $typed): void
     {
         $order = $this->supplierOrder($this->user(), ['external_order_id' => '77', 'external_status' => 'pending']);
         $criticals = $this->criticals();
-        $this->fakeSupplier(SupplierOrderResult::COMPLETED, fn (Order $o) => $this->markDelivered($o, 'PIN-1'))->code = "<ul>\n<li> PIN-1 </li></ul>";
+        $this->fakeSupplier(SupplierOrderResult::COMPLETED, fn (Order $o) => $this->markDelivered($o, $typed))->code = "<ul>\n<li> PIN-1 </li></ul>";
 
         app(SupplierOrderFulfillment::class)->refreshStatus($order);
 
-        $this->assertSame('<ul><li>PIN-1</li></ul>', $order->fresh()->getRawOriginal('code'));
+        $this->assertSame("<ul><li>{$typed}</li></ul>", $order->fresh()->getRawOriginal('code'));
+        $this->assertArrayNotHasKey('unused_code', (array) $order->fresh()->external_response);
         $this->assertCount(0, $criticals);
     }
 

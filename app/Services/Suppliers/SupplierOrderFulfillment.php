@@ -242,7 +242,8 @@ class SupplierOrderFulfillment
     /**
      * Write a supplier answer onto the order as it is now, under its row lock, and bring the
      * caller's copy up to date. Returns the supplier status the row held before, or false when a
-     * poll's answer is about a purchase the order no longer holds, and nothing was written.
+     * poll's answer is about a purchase the order no longer holds, or is only what the poll had
+     * read from the order itself. Nothing was written then.
      *
      * The caller read the order before the supplier request. While that request was open staff
      * can have marked the order delivered, or rejected and refunded it. Saving the caller's copy
@@ -254,22 +255,32 @@ class SupplierOrderFulfillment
         // A connector hands the delivered code back by setting it on the caller's copy.
         $code = $order->isDirty('code') ? $order->getAttributes()['code'] : null;
 
+        // Bycel gives the order's own values back while a purchase is still being sent. Written,
+        // they put "pending" over a refusal the job had stored since, and erased its reason.
+        // Only "pending": Abandon stores "failed" and sends it through here to pay the refund.
+        $nothingNew = !$placing && $code === null
+            && $result->status === SupplierOrderResult::PENDING
+            && $order->getOriginal('external_status') === SupplierOrderResult::PENDING
+            && $result->raw === (array) $order->getOriginal('external_response');
+
         $flagged = null;
         $secondCode = false;
+        $byHand = false;
 
-        $previous = DB::transaction(function () use ($order, $result, $placing, $code, &$flagged, &$secondCode) {
+        $previous = DB::transaction(function () use ($order, $result, $placing, $code, $nothingNew, &$flagged, &$secondCode, &$byHand) {
             $locked = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->lockForUpdate()->first();
             if (!$locked) {
                 return $order->getOriginal('external_status');
             }
 
-            if (!$placing && self::isAnotherPurchase($order, $locked)) {
+            if ($nothingNew || (!$placing && self::isAnotherPurchase($order, $locked))) {
                 $order->setRawAttributes($locked->getAttributes(), true);
 
                 return false;
             }
 
             $previous = $locked->external_status;
+            $byHand = !empty(((array) $locked->external_response)[SupplierOrderResult::BY_HAND]);
 
             if ($previous === SupplierOrderResult::COMPLETED && $result->status !== SupplierOrderResult::COMPLETED) {
                 // Delivered stays delivered: staff recorded it, or an earlier answer did. Going
@@ -287,7 +298,7 @@ class SupplierOrderFulfillment
                 }
             } else {
                 $status = $result->status ?: $locked->external_status;
-                $raw = $result->raw;
+                $raw = $result->raw + ($byHand ? [SupplierOrderResult::BY_HAND => true] : []);
 
                 // A code product is delivered when the customer can read the code. "Completed"
                 // with nothing to hand over is held for a person instead of being announced.
@@ -311,7 +322,7 @@ class SupplierOrderFulfillment
                 // have typed it while this answer was on its way.
                 $stored = $locked->getRawOriginal('code');
                 $keepsCode = $code !== null && $previous === SupplierOrderResult::COMPLETED && filled($stored);
-                if ($keepsCode && self::codeText($code) !== self::codeText($stored)) {
+                if ($keepsCode && !self::holdsCodes((string) $stored, $code)) {
                     $raw = [SupplierOrderResult::UNUSED_CODE => $code] + $raw;
                     $secondCode = true;
                 }
@@ -334,7 +345,7 @@ class SupplierOrderFulfillment
 
         // Past the last check a purchase cannot be stopped, and the order stays delivered, so
         // without this nobody learns that the item was also bought.
-        if ($placing && !$secondCode
+        if ($placing && !$secondCode && $byHand
             && $previous === SupplierOrderResult::COMPLETED
             && $result->status !== SupplierOrderResult::FAILED) {
             Log::critical('A purchase was sent for an order already recorded as delivered: the shop may have paid for it twice, check it with the supplier', [
@@ -391,13 +402,38 @@ class SupplierOrderFulfillment
         return trim((string) preg_replace('/\s+/u', ' ', $text));
     }
 
-    /** Whether a stored code already shows every code of another one, whatever is written around it. */
+    /**
+     * Whether a stored code already shows every code of another one, whatever is written around
+     * it and however it is grouped: staff type "9917 9836 6967" for 991798366967. Whole groups
+     * only, so a longer code that contains this one stays another code.
+     */
     private static function holdsCodes(string $stored, string $codeHtml): bool
     {
-        preg_match_all('~<li>(.*?)</li>~s', $codeHtml, $items);
-        $words = explode(' ', self::codeText($stored));
+        if (self::codeText($stored) === self::codeText($codeHtml)) {
+            return true;
+        }
 
-        return $items[1] !== [] && array_diff(array_map(self::codeText(...), $items[1]), $words) === [];
+        $groups = fn (string $html) => preg_split('/[^\p{L}\p{N}]+/u', self::codeText($html), -1, PREG_SPLIT_NO_EMPTY);
+
+        preg_match_all('~<li>(.*?)</li>~s', $codeHtml, $items);
+        $missing = array_flip(array_map(fn ($item) => implode('', $groups($item)), $items[1]));
+        if ($missing === [] || isset($missing[''])) {
+            return false;
+        }
+        $longest = max(array_map('strlen', array_map('strval', array_keys($missing))));
+
+        foreach (explode('</li>', $stored) as $line) {
+            $words = $groups($line);
+            for ($from = 0; $from < count($words); $from++) {
+                $run = '';
+                for ($i = $from; $i < count($words) && strlen($run) < $longest; $i++) {
+                    $run .= $words[$i];
+                    unset($missing[$run]);
+                }
+            }
+        }
+
+        return $missing === [];
     }
 
     /** Whether the order is for a product whose delivery is a code the customer reads. */
@@ -497,7 +533,8 @@ class SupplierOrderFulfillment
     /**
      * Record that the supplier delivered, outside the normal poll: a staff member
      * confirmed it by hand (Supplier health) or a Bycel purchase was assigned to the
-     * order. Optionally stores the delivered code and supplier id.
+     * order. Optionally stores the delivered code and supplier id. With no supplier id it is a
+     * delivery by hand (SupplierOrderResult::BY_HAND).
      *
      * No status precondition, so a Bycel PIN can still be recorded on an order that was
      * rejected meanwhile (staff reconcile it and re-approve). Returns the external status
@@ -519,6 +556,8 @@ class SupplierOrderFulfillment
             }
             if ($externalOrderId !== null) {
                 $locked->external_order_id = $externalOrderId;
+            } else {
+                $locked->external_response = [SupplierOrderResult::BY_HAND => true] + (array) $locked->external_response;
             }
             $locked->external_status = SupplierOrderResult::COMPLETED;
             $locked->save();
