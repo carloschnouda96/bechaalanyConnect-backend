@@ -58,7 +58,7 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     Route::put('/{page}/order/positions', 'App\Http\Controllers\Cms\ListOrderController@update');
 
     // Vendor saves with the checks a page schema cannot express: taken slugs, email addresses, rates.
-    foreach (['categories', 'subcategories', 'user-types', 'credits-types', 'seo-pages', 'contact-details', 'product-price-variations', 'fixed-settings', 'homepage-settings'] as $checkedPage) {
+    foreach (['categories', 'subcategories', 'user-types', 'credits-types', 'seo-pages', 'contact-details', 'product-price-variations', 'fixed-settings', 'homepage-settings', 'banner-swiper'] as $checkedPage) {
         Route::post('/' . $checkedPage, 'App\Http\Controllers\Cms\CheckedPageController@store')->defaults('route', $checkedPage);
         Route::put('/' . $checkedPage . '/{id}', 'App\Http\Controllers\Cms\CheckedPageController@update')->whereNumber('id')->defaults('route', $checkedPage);
     }

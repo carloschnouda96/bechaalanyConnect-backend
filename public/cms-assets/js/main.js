@@ -252,6 +252,11 @@ $(document).ready(function () {
                     select.closest('.select-multiple-custom-wrapper').find('.selected-options').append(option);
                 }
             }
+            // Numbered here too, not only after a drag: without a position the server rejected
+            // or lost the order, and the new choice came first on the site.
+            $('.sortable .sortable-row').each(function (i) {
+                $(this).find('[name*="ht_pos"]').val(i + 1);
+            });
         }
     });
 
@@ -426,7 +431,10 @@ $(document).ready(function () {
                 $('#loader').fadeOut();
                 var ul = '';
 
-                if (r.status == 422) {
+                if (!r.responseJSON) {
+                    // Refused before the CMS could answer, for example by the web server.
+                    ul = '<li>' + (r.status == 413 ? 'The file is larger than this server accepts.' : r.status == 422 ? 'This file cannot be uploaded. Try another one.' : 'Nothing was saved. Try again.') + '</li>';
+                } else if (r.status == 422) {
                     for (let key in r.responseJSON.errors) {
                         for (let i = 0; i < r.responseJSON.errors[key].length; i++) {
                             ul += '<li>' + r.responseJSON.errors[key][i] + '</li>';

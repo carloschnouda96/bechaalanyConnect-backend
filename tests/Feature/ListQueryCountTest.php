@@ -135,4 +135,15 @@ class ListQueryCountTest extends TestCase
             $this->assertFlat(fn () => $this->getJson('/api/en/' . $path), $grow);
         }
     }
+
+    public function test_a_category_page_of_groups(): void
+    {
+        $category = $this->createVariation()->product->subcategory->category;
+
+        $this->assertFlat(fn () => $this->getJson("/api/en/categories/{$category->slug}"), function ($n) use ($category) {
+            while ($n-- > 0) {
+                $this->createVariation()->product->subcategory->forceFill(['category_id' => $category->id])->save();
+            }
+        });
+    }
 }

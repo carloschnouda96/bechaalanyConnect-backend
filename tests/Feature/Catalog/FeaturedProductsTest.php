@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Catalog;
 
+use App\CreditsType;
 use App\HomepageSetting;
 use App\Models\User;
 use App\Product;
@@ -79,15 +80,51 @@ class FeaturedProductsTest extends TestCase
         $this->assertSame([$available->id], $this->featuredFor());
     }
 
-    /** The home page shows four: a hidden one gives its place to the next, in the order staff chose. */
     public function test_a_hidden_product_does_not_use_up_a_place(): void
     {
         $products = [$this->product(Product::SUPPLIER_OUT_OF_STOCK)];
-        for ($i = 0; $i < 5; $i++) {
+        for ($i = 0; $i < 41; $i++) {
             $products[] = $this->product();
         }
         $this->feature($products);
 
-        $this->assertSame(array_map(fn ($p) => $p->id, array_slice($products, 1, 4)), $this->featuredFor());
+        $this->assertSame(array_map(fn ($p) => $p->id, array_slice($products, 1, 40)), $this->featuredFor());
+    }
+
+    /** The CMS form saves back what this relation loads, so a choice left out here would be lost. */
+    public function test_the_cms_picker_loads_every_choice(): void
+    {
+        $products = [$this->product(Product::SUPPLIER_OUT_OF_STOCK)];
+        for ($i = 0; $i < 9; $i++) {
+            $products[] = $this->product();
+        }
+        $products[1]->forceFill(['is_active' => 0])->saveQuietly();
+        $this->feature($products);
+
+        $this->assertSame(
+            array_map(fn ($p) => $p->id, $products),
+            HomepageSetting::first()->featured_products->pluck('id')->all()
+        );
+    }
+
+    /** The CMS form gives a choice no position until something is dragged. */
+    public function test_a_newly_added_choice_goes_last(): void
+    {
+        $products = [$this->product(), $this->product(), $this->product()];
+        $this->feature($products);
+        DB::table('featured_product_homepage_setting')->where('product_id', $products[0]->id)->update(['ht_pos' => null]);
+
+        $this->assertSame([$products[1]->id, $products[2]->id, $products[0]->id], $this->featuredFor());
+    }
+
+    public function test_payment_methods_never_ship_the_account_number(): void
+    {
+        CreditsType::create(['title' => 'Test wallet', 'slug' => 'test-wallet-' . uniqid(), 'image' => 'credits-types/x.png', 'number' => '70999888']);
+
+        $response = $this->getJson('/api/en/home')->assertOk();
+
+        $method = collect($response->json('payment_methods'))->firstWhere('title', 'Test wallet');
+        $this->assertSame(['title', 'image'], array_keys($method));
+        $this->assertStringNotContainsString('70999888', $response->getContent());
     }
 }

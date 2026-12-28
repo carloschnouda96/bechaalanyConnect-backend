@@ -97,6 +97,25 @@ class CatalogVisibilityTest extends TestCase
         $this->asUser($this->customer($this->userType()))->getJson($this->url($variation))->assertOk();
     }
 
+    /** The category page's card says what THIS viewer finds inside, and never hints at the rest. */
+    public function test_a_category_card_counts_and_prices_only_what_the_viewer_can_see(): void
+    {
+        $shop = $this->userType();
+        $open = $this->createVariation(7);
+        $hidden = Product::create(['slug' => 'p-' . uniqid(), 'subcategory_id' => $open->product->subcategory_id, 'product_type_id' => 2, 'is_active' => 1]);
+        ProductsVariation::create(['slug' => 'v-' . uniqid(), 'product_id' => $hidden->id, 'price' => 3, 'is_active' => 1]);
+        $this->restrict(CatalogVisibility::PRODUCT, $hidden->id, ['types' => [$shop->id]]);
+        $url = '/api/en/categories/' . $open->product->subcategory->category->slug;
+
+        $card = $this->guest()->getJson($url)->assertOk()->json('subcategories.0');
+        $this->assertSame(1, $card['products_count']);
+        $this->assertEquals(7, $card['from_price'], 'one product: the card opens it, so it shows its price');
+
+        $card = $this->asUser($this->customer($shop))->getJson($url)->assertOk()->json('subcategories.0');
+        $this->assertSame(2, $card['products_count']);
+        $this->assertNull($card['from_price']);
+    }
+
     public function test_a_restricted_product_is_visible_only_to_its_user_types(): void
     {
         $shop = $this->userType();
