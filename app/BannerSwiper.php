@@ -35,8 +35,10 @@ class BannerSwiper extends Model  implements TranslatableContract
 
     public function getFullPathAttribute()
     {
-        $image = Storage::url($this->image);
-        return compact('image');
+        return [
+            'image' => $this->image ? Storage::url($this->image) : null,
+            'video' => $this->video ? Storage::url($this->video) : null,
+        ];
     }
 
     /* End custom functions */

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Cms;
 
+use App\BannerSwiper;
 use App\Http\Controllers\Controller;
 use App\Services\Cms\VariationPricing;
 use App\Support\CmsEmail;
@@ -15,8 +16,9 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * The vendor save of a plain page, with the checks its schema cannot express: a slug that is
- * already used, an address that is not one, a rate out of range. Without them the save was a
- * server error or was accepted. Which pages come here is decided in routes/cms.php.
+ * already used, an address that is not one, a rate out of range, a file of the wrong kind.
+ * Without them the save was a server error or was accepted. Which pages come here is decided
+ * in routes/cms.php.
  */
 class CheckedPageController extends Controller
 {
@@ -28,6 +30,10 @@ class CheckedPageController extends Controller
 
     private const MAX_RATE = 100000000;
 
+    private const MAX_IMAGE_KB = 5120;
+
+    private const MAX_VIDEO_KB = 20480;
+
     public function __construct(private CmsPageController $cms)
     {
     }
@@ -36,7 +42,21 @@ class CheckedPageController extends Controller
     {
         $this->check($request, CmsPage::where('route', $route)->firstOrFail(), null);
 
-        return $this->cms->store($request, $route);
+        $lastSlide = $route === 'banner-swiper' ? BannerSwiper::withoutGlobalScope('cms_draft_flag')->max('id') : null;
+        $redirect = $this->cms->store($request, $route);
+
+        // The vendor puts a new record first, and the homepage headline is the first slide's.
+        if ($route === 'banner-swiper') {
+            $slides = fn () => BannerSwiper::withoutGlobalScope('cms_draft_flag');
+            $position = (int) $slides()->where('id', '<=', (int) $lastSlide)->max('ht_pos');
+            // Slides without a position are shown last, so they get theirs before the new one.
+            foreach ($slides()->where('id', '<=', (int) $lastSlide)->whereNull('ht_pos')->orderBy('id')->pluck('id') as $id) {
+                $slides()->whereKey($id)->update(['ht_pos' => ++$position]);
+            }
+            $slides()->where('id', '>', (int) $lastSlide)->update(['ht_pos' => ++$position]);
+        }
+
+        return $redirect;
     }
 
     public function update(Request $request, $id, string $route)
@@ -62,6 +82,17 @@ class CheckedPageController extends Controller
             // An int column: a number with its country code does not fit and was a server error.
             'homepage-settings' => $request->validate(['whatsapp_number' => ['nullable', 'integer', 'between:0,2147483647']], [
                 'whatsapp_number.between' => 'Enter this number without its country code (at most 9 digits).',
+            ]),
+            // The vendor checks neither the type nor the size of a file field.
+            'banner-swiper' => $request->validate([
+                'image' => ['nullable', 'image', 'max:' . self::MAX_IMAGE_KB],
+                'video' => ['nullable', 'file', 'mimetypes:video/mp4,video/webm', 'max:' . self::MAX_VIDEO_KB],
+            ], [
+                'image.max' => 'The image must be at most 5 MB.',
+                'image.uploaded' => 'The image could not be uploaded. It may be larger than this server accepts.',
+                'video.mimetypes' => 'The video must be an MP4 or WebM file.',
+                'video.max' => 'The video must be at most 20 MB.',
+                'video.uploaded' => 'The video could not be uploaded. It may be larger than this server accepts.',
             ]),
             default => null,
         };

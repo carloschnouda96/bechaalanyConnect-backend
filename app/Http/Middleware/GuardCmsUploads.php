@@ -45,6 +45,11 @@ class GuardCmsUploads
 
         $sawSvg = false;
         foreach ($this->files($request->allFiles()) as $file) {
+            // Larger than PHP accepts, so there is no content to judge and nothing to store. Its
+            // empty path resolves to the current folder. The form's own rules report it.
+            if ($file->getError() !== UPLOAD_ERR_OK) {
+                continue;
+            }
             if ($this->isSvg($file)) {
                 // SVG content under another name is refused outright.
                 if (strtolower($file->getClientOriginalExtension()) !== 'svg') {

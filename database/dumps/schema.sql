@@ -137,6 +137,7 @@ CREATE TABLE `banner_swiper` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `cms_draft_flag` int(11) NOT NULL DEFAULT '0',
   `image` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `video` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `ht_pos` int(11) DEFAULT NULL,
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,

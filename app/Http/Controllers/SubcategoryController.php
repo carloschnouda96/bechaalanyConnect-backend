@@ -35,6 +35,29 @@ class SubcategoryController extends Controller
             ->orderBy('ht_pos')
             ->get();
 
+        // How many products this viewer would find inside, for the card. One query for all of them.
+        $counts = Product::listableFor($audience)
+            ->whereIn('subcategory_id', $subcategories->modelKeys())
+            ->groupBy('subcategory_id')
+            ->selectRaw('subcategory_id, COUNT(*) as total')
+            ->toBase()
+            ->pluck('total', 'subcategory_id');
+
+        // A card with one product opens that product, so it carries the product's own "From" price.
+        $only = Product::listableFor($audience)
+            ->without('subcategory')
+            ->whereIn('subcategory_id', $counts->filter(fn ($total) => (int) $total === 1)->keys())
+            ->get();
+        FromPrice::attach($only, $audience);
+        $only = $only->keyBy('subcategory_id');
+
+        foreach ($subcategories as $subcategory) {
+            $subcategory->setAttribute('products_count', (int) $counts->get($subcategory->id, 0));
+            foreach (['from_price', 'from_price_unit', 'from_price_unit_label'] as $field) {
+                $subcategory->setAttribute($field, $only->get($subcategory->id)?->getAttribute($field));
+            }
+        }
+
         $products = Product::listableFor($audience)
             ->whereHas('subcategory', function ($query) use ($category) {
                 $query->where('is_active', 1)
