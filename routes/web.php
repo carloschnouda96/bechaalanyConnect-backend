@@ -64,3 +64,11 @@ Route::view('/api-docs', 'api-docs');
 
 // Over the vendor's GET /asset: a missing or refused path is a 404, not a 500.
 Route::get('/asset', 'App\Http\Controllers\Cms\CmsAssetController@show');
+
+// Small copies of uploaded pictures. The web server answers this address itself once the copy
+// exists, so only the first request arrives here. No session: the answer must be cacheable.
+Route::get('storage/resized/{width}/{path}.webp', \App\Http\Controllers\ResizedImageController::class)
+    ->whereNumber('width')
+    ->where('path', '.*')
+    ->withoutMiddleware('web')
+    ->middleware('throttle:600,1');

@@ -254,6 +254,10 @@ Route::prefix(config('hellotree.cms_route_prefix'))->middleware(['admin'])->grou
     // An admin's own password: the current one is asked for, and it has to be a real password.
     Route::post('/profile/edit', 'App\Http\Controllers\Cms\AdminProfileController@update');
 
+    /* Media library: without the small copies made for the website, and deleting a picture deletes them too. */
+    Route::get('/cms-media', 'App\Http\Controllers\Cms\MediaController@showMedia')->name('cms-media');
+    Route::delete('/cms-media/destroy', 'App\Http\Controllers\Cms\MediaController@destroy');
+
 
 	/* End admin route group */
 
