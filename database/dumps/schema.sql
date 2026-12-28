@@ -902,6 +902,7 @@ CREATE TABLE `orders` (
   `recipient_phone_number` longtext COLLATE utf8mb4_unicode_ci,
   `recipient_inputs` json DEFAULT NULL,
   `statuses_id` int unsigned NOT NULL,
+  `rejected_reason` longtext COLLATE utf8mb4_unicode_ci,
   `credits_applied_status` tinyint unsigned DEFAULT NULL,
   `code` longtext COLLATE utf8mb4_unicode_ci,
   `external_source` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,

@@ -727,6 +727,8 @@ class SupplierOrderFulfillment
             }
 
             $locked->statuses_id = Order::STATUS_REJECTED;
+            // The supplier failed it. Text staff left in the field is not the reason.
+            $locked->rejected_reason = null;
             // Keep the ledger's view of this order in step, so a later CMS status
             // change does not think it still owes a refund.
             $locked->credits_applied_status = Order::STATUS_REJECTED;

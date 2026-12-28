@@ -35,10 +35,18 @@ class OrderController extends Controller
 
     public function getUserOrders(Request $request)
     {
-        $page = $request->get('page', 1);
+        $status = $request->validate(['status' => ['sometimes', Rule::in(['accepted', 'pending', 'rejected'])]])['status'] ?? null;
         $limit = min(100, max(1, (int) $request->get('limit', 10)));
 
         $orders = Order::where('users_id', auth()->id())
+            // The same meaning as delivery_status: an approved order the supplier still owes
+            // is pending for the customer. Grouped, so the OR cannot escape the owner condition.
+            ->when($status, fn ($query) => $query->where(fn ($q) => match ($status) {
+                'accepted' => $q->delivered(),
+                'rejected' => $q->where('orders.statuses_id', Order::STATUS_REJECTED),
+                'pending' => $q->whereNotIn('orders.statuses_id', [Order::STATUS_APPROVED, Order::STATUS_REJECTED])
+                    ->orWhere(fn ($s) => $s->awaitingSupplier()),
+            }))
             ->with([
                 // Order pages never read the tier table, and it lists every user type's price.
                 'product_variation' => fn ($q) => $q->without('priceVariations'),

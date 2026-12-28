@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Category;
 use App\Product;
 use App\Services\Catalog\CatalogAudience;
+use App\Services\Catalog\FromPrice;
 use App\Services\Orders\AmountPricing;
 use App\ProductsVariation;
 use App\Subcategory;
@@ -30,6 +31,8 @@ class ProductController extends Controller
             });
             $query->where('slug', $subcategory_slug);
         })->with(Product::textRelations())->orderBy('ht_pos')->get();
+
+        FromPrice::attach($products, $audience);
 
         return response()->json([
             'products' => $products,
@@ -70,6 +73,8 @@ class ProductController extends Controller
             ->with(['related_products' => fn ($query) => $query->listableFor($audience)->with(Product::textRelations())])
             ->with('product_type')
             ->firstOrFail();
+
+        FromPrice::attach($product->related_products, $audience);
 
         // Visible product, but every variation that is on sale is hidden from this viewer:
         // answering with an empty "Coming soon" page would reveal that it exists.

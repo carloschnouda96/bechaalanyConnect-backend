@@ -16,7 +16,7 @@
     rights to change a status.
 
     Expects: $bulkStatusUrl, $bulkStatuses (id => label), and $page. Optional: $bulkNotifyToggle
-    adds a "Notify customer" checkbox (orders only).
+    adds a "Notify customer" checkbox and $bulkReasonField a rejection reason (orders only).
 --}}
 @if (($page['edit'] ?? true) || !request()->get('admin')['admin_role_id'])
     @if (request()->get('admin')['cms_pages'][$page['route']]['permissions']['edit'] ?? true)
@@ -47,6 +47,12 @@
                 <label class="mb-0 ml-1" style="font-size:.85rem;white-space:nowrap;">
                     <input type="checkbox" name="notify_customer" value="1" checked> Notify customer
                 </label>
+            @endif
+            @if (!empty($bulkReasonField))
+                <input type="text" name="rejected_reason" maxlength="1000"
+                       class="form-control d-inline-block" style="width:260px;"
+                       aria-label="Reason for rejecting, shown to the customer"
+                       placeholder="Reason if rejecting (customer sees it)">
             @endif
             <button type="submit" class="btn btn-success btn-sm">Apply</button>
         </form>
