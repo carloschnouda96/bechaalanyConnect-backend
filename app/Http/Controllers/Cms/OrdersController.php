@@ -224,9 +224,11 @@ class OrdersController extends Controller
             // Missing means true: only a form that rendered the toggle sends it, and it
             // posts a hidden 0 first so an unchecked box really arrives as 0.
             'notify_customer' => ['sometimes', 'boolean'],
+            'rejected_reason' => ['sometimes', 'nullable', 'string', 'max:1000'],
         ]);
 
         $notifyCustomer = (bool) ($data['notify_customer'] ?? true);
+        $reason = trim((string) ($data['rejected_reason'] ?? '')) ?: null;
 
         $ids = collect(explode(',', $data['ids']))
             ->map(fn ($id) => (int) trim($id))
@@ -267,6 +269,11 @@ class OrdersController extends Controller
                 }
 
                 if ($outcome) {
+                    // Written even when empty, so an old reason is not shown for this decision.
+                    if ($outcome->to === Order::STATUS_REJECTED) {
+                        Order::withoutGlobalScope('cms_draft_flag')->where('id', $id)->update(['rejected_reason' => $reason]);
+                    }
+
                     $toNotify[] = [$outcome, $id];
                 }
 
@@ -488,6 +495,12 @@ class OrdersController extends Controller
                 // placed on the Supplier health list.
                 if ($shouldFulfill) {
                     $order->external_source = SupplierOrderFulfillment::sourceOf($order);
+                }
+
+                // The reason belonged to the rejection being undone. Kept, a later supplier
+                // failure would show it to the customer as if staff had written it for that.
+                if ($applied === Order::STATUS_REJECTED) {
+                    $order->rejected_reason = null;
                 }
 
                 $order->credits_applied_status = $current;

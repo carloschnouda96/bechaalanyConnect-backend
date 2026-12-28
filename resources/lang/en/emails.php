@@ -116,6 +116,7 @@ return [
         'supplier_body' => 'Unfortunately our supplier could not deliver your order.',
         'order_label' => 'Order:',
         'total_label' => 'Total:',
+        'reason_label' => 'Reason:',
         'refund' => 'The full amount has been returned to your credits balance.',
         'closing' => 'If you believe this is a mistake, please contact support.',
     ],

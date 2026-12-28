@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 
 class CreditsController extends Controller
 {
@@ -27,9 +28,15 @@ class CreditsController extends Controller
     //Get user credits
     public function getUserCredits(Request $request)
     {
-        $page = $request->get('page', 1);
+        $statuses = [
+            'accepted' => CreditsTransfer::STATUS_APPROVED,
+            'pending' => CreditsTransfer::STATUS_PENDING,
+            'rejected' => CreditsTransfer::STATUS_REJECTED,
+        ];
+        $status = $request->validate(['status' => ['sometimes', Rule::in(array_keys($statuses))]])['status'] ?? null;
         $limit = min(100, max(1, (int) $request->get('limit', 10)));
         $credits = CreditsTransfer::where('users_id', auth()->id())
+            ->when($status, fn ($query) => $query->where('statuses_id', $statuses[$status]))
             ->with(['credits_types'])
             ->orderBy('created_at', 'desc')
             ->paginate($limit);

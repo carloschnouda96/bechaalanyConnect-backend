@@ -88,6 +88,11 @@ class Order extends Model
             $array['code'] = null;
         }
 
+        // The column can hold a reason typed for an earlier decision.
+        if (array_key_exists('rejected_reason', $array) && (int) ($this->attributes['statuses_id'] ?? 0) !== self::STATUS_REJECTED) {
+            $array['rejected_reason'] = null;
+        }
+
         // What the customer may be told. `statuses_id` alone cannot say it: an approved supplier
         // order has only been handed to the supplier, and the storefront showed it as Delivered.
         $array['delivery_status'] = $this->deliveryStatus();

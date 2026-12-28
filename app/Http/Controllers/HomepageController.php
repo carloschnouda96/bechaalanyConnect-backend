@@ -6,6 +6,7 @@ use App\BannerSwiper;
 use App\HomepageSetting;
 use App\Product;
 use App\Services\Catalog\CatalogAudience;
+use App\Services\Catalog\FromPrice;
 use App\SeoPage;
 
 class HomepageController extends Controller
@@ -25,6 +26,10 @@ class HomepageController extends Controller
             ? $homepageSettings->homepage_categories()->where('categories.is_active', 1)->with('translations')->get()->makeHidden('pivot')
             : collect();
         $latest_products = Product::orderBy('created_at', 'desc')->listableFor($audience)->with(Product::textRelations())->take(4)->get();
+
+        FromPrice::attach($homepageSettings?->featured_products ?? collect(), $audience);
+        FromPrice::attach($latest_products, $audience);
+
         $seo = SeoPage::where('slug', 'home')->first();
 
         return response()->json([
