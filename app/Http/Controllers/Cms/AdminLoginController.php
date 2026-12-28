@@ -10,6 +10,9 @@ use App\Support\ClientIp;
 use Hellotreedigital\Cms\Models\Admin;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Http\Request;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Auth;
 
 /**
@@ -50,7 +53,9 @@ class AdminLoginController extends Controller
             'admin_id' => $admin->id,
             'pw' => $guard->hashPasswordForCookie($admin->getAuthPassword()),
             'at' => now()->timestamp,
-            'tries' => 0,
+            // Names this sign-in for the attempt count, which lives in the cache: requests sent
+            // together each load the same copy of the session, so a count kept here never grew.
+            'id' => Str::random(40),
         ]);
 
         return redirect()->route($this->service->isEnrolled($admin) ? 'admin-2fa-challenge' : 'admin-2fa-enrol');
@@ -105,22 +110,49 @@ class AdminLoginController extends Controller
             return back()->with('error', 'Too many wrong codes from this location. Try again in a few minutes.');
         }
 
-        $result = $this->service->verify($admin, (string) $request->input('code'));
-        if (! $result->ok) {
-            $this->throttle->recordFailure($owner, $source, fn () => $this->service->notify($admin, 'admin-two-factor-failures'));
-            $this->service->event($admin, 'challenge_failed');
-            $p = $request->session()->get('admin_2fa_pending');
-            $p['tries']++;
-            if ($p['tries'] >= (int) config('admin_two_factor.max_attempts_per_pending')) {
-                $request->session()->forget('admin_2fa_pending');
-                $this->service->event($admin, 'pending_attempts_exhausted');
+        // One check at a time per sign-in, and the count is read inside the lock.
+        $tries = 'admin-2fa-tries:' . hash('sha256', (string) ($request->session()->get('admin_2fa_pending.id') ?? 'admin-' . $admin->id));
+        $max = (int) config('admin_two_factor.max_attempts_per_pending');
+        $giveUp = function () use ($request) {
+            $request->session()->forget('admin_2fa_pending');
 
-                return redirect(url(config('hellotree.cms_route_prefix') . '/login'))->with('error', 'Too many wrong codes. Sign in again.');
-            }
-            $request->session()->put('admin_2fa_pending', $p);
+            return redirect(url(config('hellotree.cms_route_prefix') . '/login'))->with('error', 'Too many wrong codes. Sign in again.');
+        };
 
+        try {
+            $outcome = Cache::lock($tries . ':lock', 15)->block(10, function () use ($admin, $request, $tries, $max, $owner, $source) {
+                if ((int) Cache::get($tries, 0) >= $max) {
+                    return 'spent';
+                }
+                $result = $this->service->verify($admin, (string) $request->input('code'));
+                if ($result->ok) {
+                    Cache::forget($tries);
+
+                    return $result;
+                }
+                $this->throttle->recordFailure($owner, $source, fn () => $this->service->notify($admin, 'admin-two-factor-failures'));
+                $this->service->event($admin, 'challenge_failed');
+                $count = (int) Cache::get($tries, 0) + 1;
+                Cache::put($tries, $count, (int) config('admin_two_factor.pending_ttl') + 60);
+                if ($count >= $max) {
+                    $this->service->event($admin, 'pending_attempts_exhausted');
+
+                    return 'spent';
+                }
+
+                return 'wrong';
+            });
+        } catch (LockTimeoutException $e) {
+            return back()->with('error', 'Another code is being checked. Try again.');
+        }
+
+        if ($outcome === 'spent') {
+            return $giveUp();
+        }
+        if ($outcome === 'wrong') {
             return back()->with('error', 'That code is not valid.');
         }
+        $result = $outcome;
 
         $this->throttle->clear($owner, $source);
         if ($result->method === VerificationResult::RECOVERY) {

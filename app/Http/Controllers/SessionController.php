@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Services\Auth\CredentialRevocation;
+use App\Support\AfterResponse;
 use App\Support\ClientIp;
+use App\Support\PhoneNumber;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -134,17 +136,27 @@ class SessionController extends Controller
             // hold a display name with spaces, and must still be able to save their profile.
             'username' => [
                 'sometimes', 'required', 'string', 'min:3', 'max:191',
+                \Illuminate\Validation\Rule::unique('users', 'username')->ignore($user->id),
                 \Illuminate\Validation\Rule::when($request->input('username') !== $user->username, ['regex:' . User::USERNAME_PATTERN]),
             ],
-            'country' => 'sometimes|nullable|string|max:255',
-            'phone_number' => 'sometimes|nullable|string|max:20',
+            'country' => 'sometimes|nullable|string|max:191',
+            // Like the username, held to the rule only when it changed: the form sends it back.
+            'phone_number' => ['sometimes', 'nullable', 'bail', 'string', 'max:20', function ($attribute, $value, $fail) use ($user) {
+                if ($value !== (string) $user->phone_number && PhoneNumber::forAccount($value) === null) {
+                    $fail(__('api.orders.invalid_phone'));
+                }
+            }],
         ]);
+
+        if (isset($validatedData['phone_number']) && $validatedData['phone_number'] !== (string) $user->phone_number) {
+            $validatedData['phone_number'] = PhoneNumber::forAccount($validatedData['phone_number']);
+        }
 
         // Update user with validated data
         $user->update($validatedData);
 
         // Reload relations so translatable fields (like user_types.title) resolve in the current locale
-        $user->loadRecentActivity()->loadMissing(['user_types.priceVariations']);
+        $user->loadRecentActivity()->loadMissing(['user_types']); // one level only: the tier's price list is not the customer's to download
 
         return response()->json(['message' => __('api.session.profile_updated'), 'user' => $user], 200);
     }
@@ -164,7 +176,8 @@ class SessionController extends Controller
 
         $validatedData = $request->validate([
             'current_password' => 'required|string',
-            'new_password' => 'required|string|min:8|different:current_password|confirmed',
+            // The rule sign-up and reset apply: "aaaaaaaa" was accepted here and refused there.
+            'new_password' => ['required', 'string', 'different:current_password', 'confirmed', \Illuminate\Validation\Rules\Password::min(8)->letters()->numbers()],
         ]);
 
         // Check if current password matches
@@ -187,14 +200,13 @@ class SessionController extends Controller
 
         $apiAccessRevoked = CredentialRevocation::afterPasswordChange($user);
 
-        try {
+        // After the reply: the password IS already changed, so neither a slow nor a failed
+        // notice may report an error.
+        AfterResponse::run(function () use ($user, $apiAccessRevoked) {
             Mail::send('emails.password-changed', compact('user', 'apiAccessRevoked'), function ($message) use ($user) {
                 $message->to($user->email)->subject(__('emails.subjects.password_changed'));
             });
-        } catch (\Exception $e) {
-            // The password IS already changed; a failed notice must not report an error.
-            Log::error('Password-changed notification failed', ['exception' => $e]);
-        }
+        }, 'Password-changed notification failed', ['user_id' => $user->id]);
 
         return response()->json(['message' => __('auth.password_changed')], 200);
     }

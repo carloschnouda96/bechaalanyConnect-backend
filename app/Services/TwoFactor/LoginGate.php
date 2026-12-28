@@ -50,7 +50,7 @@ class LoginGate
     {
         if ($via === self::VIA_PASSWORD) {
             $token = $user->createToken('api-token')->plainTextToken;
-            $user->loadRecentActivity()->loadMissing(['user_types.priceVariations']);
+            $user->loadRecentActivity()->loadMissing(['user_types']); // one level only: the tier's price list is not the customer's to download
         } elseif ($via === self::VIA_VERIFY) {
             $token = $user->createToken('api-token')->plainTextToken;
         } else {

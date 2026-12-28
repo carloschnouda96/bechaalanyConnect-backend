@@ -33,7 +33,7 @@ return [
             'email' => 'Email:',
             'phone' => 'Phone Number:',
         ],
-        'closing' => 'Please review the documents from the admin panel (Users page).',
+        'closing' => 'Please review the documents from the admin panel (KYC Review page).',
     ],
     'kyc_approved' => [
         'greeting' => 'Dear :name,',
@@ -141,7 +141,7 @@ return [
         'closing' => 'If this was not you, change your password now.',
         'enabled' => 'Two-factor authentication is now on for your account.',
         'disabled' => 'Two-factor authentication is now off for your account.',
-        'recovery_used' => 'A recovery code was used to sign in to your account. Recovery codes left: :left. Generate new ones in Account settings if you are running low.',
+        'recovery_used' => 'A recovery code was used to sign in to your account. Recovery codes left: :left. If you are running low, contact support.',
         'reset_by_staff' => 'Our team turned off two-factor authentication on your account, after you asked us to. Sign in and turn it on again in Account settings.',
         'failures' => 'Someone has entered many wrong two-factor codes on your account from different places.',
     ],

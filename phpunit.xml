@@ -50,6 +50,8 @@
         <env name="USHAREZ_SYNC_ENABLED" value="false" force="true"/>
         <env name="UMANAGE_SYNC_ENABLED" value="false" force="true"/>
         <env name="BYCEL_SYNC_ENABLED" value="false" force="true"/>
+        <env name="TOPUPAPP_SYNC_ENABLED" value="false" force="true"/>
+        <env name="USHAREZ_MZ_SYNC_ENABLED" value="false" force="true"/>
         <env name="YASSEN_API_TOKEN" value="" force="true"/>
         <env name="ALLOSHAREJLE_API_TOKEN" value="" force="true"/>
         <env name="SWIFT_API_KEY" value="" force="true"/>
@@ -58,5 +60,8 @@
         <env name="UMANAGE_API_KEY" value="" force="true"/>
         <env name="UMANAGE_API_SECRET" value="" force="true"/>
         <env name="BYCEL_API_KEY" value="" force="true"/>
+        <env name="TOPUPAPP_API_TOKEN" value="" force="true"/>
+        <env name="USHAREZ_MZ_API_KEY" value="" force="true"/>
+        <env name="USHAREZ_MZ_BASE_URL" value="" force="true"/>
     </php>
 </phpunit>

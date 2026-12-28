@@ -108,6 +108,16 @@ class AdminTwoFactorService
         return $row ? $this->verifier->verify($row, $input) : VerificationResult::failed();
     }
 
+    /**
+     * For forms that accept an authenticator code only. A recovery code is refused before it is
+     * looked at: verify() would use it up and end the admin's sessions, then the form would
+     * refuse it anyway.
+     */
+    public function verifyAuthenticator(Admin $admin, string $input): VerificationResult
+    {
+        return preg_match('/^\d{6}$/', trim($input)) ? $this->verify($admin, $input) : VerificationResult::failed();
+    }
+
     /** @return string[] */
     public function regenerate(Admin $admin): array
     {
@@ -130,7 +140,11 @@ class AdminTwoFactorService
         Auth::guard('admin')->login($admin);
         session()->regenerate();
         session()->forget('admin_2fa_pending');
-        session()->put('admin_2fa_stamp', $this->stamp($admin));
+        // With the switch off no second factor was asked for, so this session gets no stamp:
+        // EnforceAdminTwoFactor ends it as soon as the switch is back on.
+        $this->enabled()
+            ? session()->put('admin_2fa_stamp', $this->stamp($admin))
+            : session()->forget('admin_2fa_stamp');
 
         // The vendor cookie CmsAdminMiddleware still reads.
         return redirect()->intended(route('admin-home'))->withCookie(Cookie::make('hellotree_cms_login_date', (string) now(), 120));

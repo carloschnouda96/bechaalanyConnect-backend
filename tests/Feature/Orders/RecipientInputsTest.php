@@ -170,4 +170,43 @@ class RecipientInputsTest extends TestCase
 
         $this->assertSame([['key' => 'recipient_user', 'kind' => 'whatsapp', 'required' => true]], $inputs);
     }
+
+    /** The number a customer reads on their screen is the one the supplier must receive (SF-006). */
+    public function test_a_user_id_typed_in_arabic_or_persian_digits_is_stored_in_plain_digits(): void
+    {
+        foreach (['١٢٣٤٥٦٧٨٩' => '123456789', '۵۵۵۱۲۳۴' => '5551234', 'Player_٧ أحمد' => 'Player_7 أحمد'] as $typed => $stored) {
+            $user = $this->buyer();
+            $this->order($user, $this->createVariation(2.00, Product::TYPE_USER_ID), ['recipient_user' => $typed])->assertCreated();
+
+            $order = Order::where('users_id', $user->id)->firstOrFail();
+            $this->assertSame($stored, $order->recipient_user);
+            $this->assertSame($stored, $order->recipient_inputs[0]['value']);
+        }
+    }
+
+    public function test_a_link_keeps_the_digits_as_typed(): void
+    {
+        $user = $this->buyer();
+        $link = 'https://example.test/صفحة-١٢';
+        $variation = $this->createVariation(2.00, Product::TYPE_SOCIAL);
+
+        $this->order($user, $variation, ['recipient_user' => $link])->assertCreated();
+
+        $this->assertSame($link, Order::where('users_id', $user->id)->firstOrFail()->recipient_user);
+    }
+
+    /** Typed with the country code and the 0 as well, it was stored and sent with one digit too many. */
+    public function test_a_lebanese_number_with_country_code_and_zero_is_the_same_number(): void
+    {
+        foreach (['+961 03 480 757', '+961 (0)3 480 757', '0096103480757', '96103480757', '+٩٦١ ٠٣ ٤٨٠ ٧٥٧'] as $typed) {
+            $this->assertSame('+9613480757', PhoneNumber::toE164($typed), $typed);
+        }
+        $this->assertSame('+96171123456', PhoneNumber::toE164('+961 071 123 456'));
+        $this->assertSame('+390612345678', PhoneNumber::toE164('+39 06 1234 5678'), 'an Italian number keeps its 0');
+        $this->assertNull(PhoneNumber::toE164('+961 0000 123'), 'too short once the zeros are gone');
+
+        $user = $this->buyer();
+        $this->order($user, $this->whatsappVariation(), ['recipient_user' => '+961 03 480 757'])->assertCreated();
+        $this->assertSame('+9613480757', Order::latest('id')->first()->recipient_user);
+    }
 }

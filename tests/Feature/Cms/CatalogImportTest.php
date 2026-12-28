@@ -325,6 +325,74 @@ class CatalogImportTest extends TestCase
         $this->get('/' . config('hellotree.cms_route_prefix') . '/catalog-import')->assertRedirect();
     }
 
+    public static function badNumbers(): array
+    {
+        return [
+            'a thousands separator, as Excel writes it' => ['price', '1,250.00'],
+            'a currency sign' => ['price', '$1250'],
+            'words' => ['price', 'abc'],
+            'a negative price' => ['price', '-5'],
+            'a negative cost' => ['cost_price', '-1'],
+            'a profit that is not a number' => ['profit_percentage', '10%'],
+            'a decimal comma' => ['price', '12,5'],
+        ];
+    }
+
+    /** "1,250.00" was read as 1 and sold for $1; "$1250" and "abc" were read as 0. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('badNumbers')]
+    public function test_a_cell_that_is_not_a_plain_number_is_refused_and_changes_nothing(string $column, string $value): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory, 1250.00);
+
+        $rows = $this->parse($this->csv([$this->rowFor($product, $variation, [$column => $value])]));
+
+        $plan = (new CatalogImporter())->plan($rows);
+        $this->assertSame(CatalogImporter::ERROR, $plan[0]['action']);
+        $this->assertStringContainsString($column, (string) $plan[0]['reason']);
+
+        (new CatalogImporter())->apply($rows);
+        $this->assertEquals(1250.00, (float) $variation->fresh()->price);
+    }
+
+    /** The forms allow a profit of -100 to 10000, and the export writes what they stored. */
+    public function test_an_export_with_a_negative_profit_re_imports_unchanged(): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory);
+        $variation->forceFill(['cost_price' => 10, 'profit_percentage' => -5])->save();
+        $variation = $variation->fresh();
+
+        // As the export writes the cell.
+        $rows = $this->parse($this->csv([$this->rowFor($product, $variation, ['profit_percentage' => '-5.000'])]));
+
+        $plan = (new CatalogImporter())->plan($rows);
+        $this->assertSame(CatalogImporter::UNCHANGED, $plan[0]['action'], (string) ($plan[0]['reason'] ?? ''));
+    }
+
+    public function test_a_profit_outside_what_the_forms_allow_is_refused(): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory);
+
+        foreach (['-101', '10001'] as $value) {
+            $rows = $this->parse($this->csv([$this->rowFor($product, $variation, ['profit_percentage' => $value])]));
+            $plan = (new CatalogImporter())->plan($rows);
+            $this->assertSame(CatalogImporter::ERROR, $plan[0]['action'], $value);
+            $this->assertStringContainsString('profit_percentage', (string) $plan[0]['reason']);
+        }
+    }
+
+    public function test_a_plain_number_with_decimals_is_still_imported(): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory);
+
+        $rows = $this->parse($this->csv([$this->rowFor($product, $variation, ['price' => ' 1250.5 '])]));
+
+        $this->assertSame(CatalogImporter::UPDATE, (new CatalogImporter())->plan($rows)[0]['action']);
+    }
+
     public function test_a_slug_that_is_not_url_safe_is_refused(): void
     {
         $subcategory = $this->subcategory();
@@ -369,5 +437,147 @@ class CatalogImportTest extends TestCase
         $mine = collect($rows)->firstWhere('product_slug', $product->slug);
         $this->assertNotNull($mine, 'the exported file must parse back into its rows');
         $this->assertSame(CatalogImporter::UNCHANGED, (new CatalogImporter())->plan([$mine])[0]['action']);
+    }
+
+    // --- A new variation always gets a price (CMS-014) ------------------------------
+
+    /** A line that adds one variation to an existing product. */
+    private function newVariationRow(Product $product, array $cells): array
+    {
+        return $cells + ['product_slug' => $product->slug, 'variation_slug' => 'new-' . uniqid(), 'variation_is_active' => 1];
+    }
+
+    public function test_a_new_variation_with_a_cost_and_a_profit_is_priced_from_them(): void
+    {
+        [$product] = $this->manualProduct($this->subcategory());
+
+        foreach ([[['cost_price' => '1', 'profit_percentage' => '10'], 1.1], [['cost_price' => '0.001', 'profit_percentage' => '100', 'unit_amount' => '1000'], 2.0]] as [$cells, $price]) {
+            $row = $this->newVariationRow($product, $cells);
+            $rows = $this->parse($this->csv([$row]));
+
+            $plan = (new CatalogImporter())->plan($rows);
+            $this->assertSame(CatalogImporter::UPDATE, $plan[0]['action'], (string) $plan[0]['reason']);
+            $this->assertEquals([null, $price], $plan[0]['changes']['variation']['price'] ?? 'the preview shows no price');
+
+            (new CatalogImporter())->apply($rows);
+            $variation = ProductsVariation::withoutGlobalScope('cms_draft_flag')->where('slug', $row['variation_slug'])->firstOrFail();
+            $this->assertEquals($price, (float) $variation->price);
+            $this->assertFalse((bool) $variation->manual_price, 'it follows its cost, as on the variation form');
+        }
+    }
+
+    public static function pricelessRows(): array
+    {
+        return [
+            'nothing to price from' => [[]],
+            'a cost alone' => [['cost_price' => '4']],
+            'a profit with no cost' => [['profit_percentage' => '10']],
+            'a price of 0' => [['cost_price' => '4', 'price' => '0']],
+            'a profit of -100' => [['cost_price' => '4', 'profit_percentage' => '-100']],
+            'a price that rounds to 0' => [['cost_price' => '0.0001', 'profit_percentage' => '10']],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('pricelessRows')]
+    public function test_a_new_variation_that_would_cost_nothing_is_refused(array $cells): void
+    {
+        [$product] = $this->manualProduct($this->subcategory());
+        $row = $this->newVariationRow($product, $cells);
+        $rows = $this->parse($this->csv([$row]));
+
+        $plan = (new CatalogImporter())->plan($rows);
+        $this->assertSame(CatalogImporter::ERROR, $plan[0]['action']);
+        $this->assertStringContainsString('price', (string) $plan[0]['reason']);
+
+        (new CatalogImporter())->apply($rows);
+        $this->assertDatabaseMissing('products_variations', ['slug' => $row['variation_slug']]);
+    }
+
+    // --- The preview refuses what Apply cannot save or would misread (CMS-016) --------
+
+    public static function unsavableCells(): array
+    {
+        return [
+            'a product type that does not exist' => ['product_type_id', '99'],
+            'an unknown word for the product' => ['product_is_active', 'oui'],
+            'an unknown word for the variation' => ['variation_is_active', 'maybe'],
+            'a name longer than its column' => ['product_name_en', str_repeat('n', 192)],
+            'a price larger than its column' => ['price', '99999999999'],
+            'an amount larger than its column' => ['unit_amount', '99999999999'],
+            'a price above the limit of the price screens' => ['price', '2000000'],
+            'a profit above the limit of the forms' => ['profit_percentage', '20000'],
+            'a unit label longer than its column' => ['variation_unit_label_en', str_repeat('n', 192)],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('unsavableCells')]
+    public function test_a_cell_apply_cannot_save_is_an_error_in_the_preview(string $column, string $value): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory);
+        [$other, $otherVariation] = $this->manualProduct($subcategory);
+        $new = $this->rowFor($product, $variation, ['product_slug' => 'fresh-' . uniqid(), 'variation_slug' => 'fresh-' . uniqid(), $column => $value]);
+        $rows = $this->parse($this->csv([
+            $this->rowFor($product, $variation, [$column => $value]),
+            $new,
+            $this->rowFor($other, $otherVariation, ['price' => '21']),
+        ]));
+
+        $plan = (new CatalogImporter())->plan($rows);
+        foreach ([0, 1] as $i) {
+            $this->assertSame(CatalogImporter::ERROR, $plan[$i]['action'], "row {$i}");
+            $this->assertStringContainsString($column, (string) $plan[$i]['reason']);
+        }
+
+        (new CatalogImporter())->apply($rows);
+        $this->assertSame(1, (int) $variation->fresh()->is_active, 'switched off by a word nobody checked');
+        $this->assertEquals(21.0, (float) $otherVariation->fresh()->price, 'one bad line must not cost the others');
+        $this->assertDatabaseMissing('products', ['slug' => $new['product_slug']]);
+    }
+
+    public function test_the_yes_and_no_words_a_spreadsheet_writes_are_read(): void
+    {
+        [$product, $variation] = $this->manualProduct($this->subcategory());
+
+        foreach (['1' => 1, 'TRUE' => 1, 'Yes' => 1, 'y' => 1, '0' => 0, 'FALSE' => 0, 'no' => 0, 'N' => 0] as $word => $expected) {
+            (new CatalogImporter())->apply($this->parse($this->csv([$this->rowFor($product, $variation, ['variation_is_active' => (string) $word])])));
+            $this->assertSame($expected, (int) $variation->fresh()->is_active, (string) $word);
+        }
+    }
+
+    /** The public % and a user type's % are both re-priced from the cost, so either can outgrow its column. */
+    public function test_a_cost_that_prices_an_existing_variation_out_of_range_is_refused(): void
+    {
+        $subcategory = $this->subcategory();
+        [$product, $variation] = $this->manualProduct($subcategory);
+        [$other, $otherVariation] = $this->manualProduct($subcategory);
+        \App\ProductPriceVariation::create(['products_variations_id' => $variation->id, 'user_types_id' => \App\UserType::create(['slug' => 'tier-' . uniqid()])->id, 'profit_percentage' => 10]);
+        $cost = (float) $variation->fresh()->cost_price;
+
+        foreach ([['cost_price' => '999999999'], ['cost_price' => '900000', 'unit_amount' => '100000'], ['cost_price' => '900000', 'profit_percentage' => '9000']] as $cells) {
+            $line = $cells + ['product_slug' => $product->slug, 'variation_slug' => $variation->slug];
+            $rows = $this->parse($this->csv([$line, $this->rowFor($other, $otherVariation, ['price' => '21'])]));
+
+            $plan = (new CatalogImporter())->plan($rows);
+            $this->assertSame(CatalogImporter::ERROR, $plan[0]['action'], json_encode($cells));
+
+            (new CatalogImporter())->apply($rows);
+            $this->assertEquals($cost, (float) $variation->fresh()->cost_price);
+            $this->assertEquals(21.0, (float) $otherVariation->fresh()->price);
+        }
+    }
+
+    /** What a line copied from an export looks like: price, cost and profit % all filled in. */
+    public function test_a_new_variation_with_all_three_figures_is_sold_at_the_price_the_preview_shows(): void
+    {
+        [$product] = $this->manualProduct($this->subcategory());
+        $row = $this->newVariationRow($product, ['price' => '7.5', 'cost_price' => '4', 'profit_percentage' => '10']);
+        $rows = $this->parse($this->csv([$row]));
+
+        $shown = (new CatalogImporter())->plan($rows)[0]['changes']['variation']['price'][1];
+        (new CatalogImporter())->apply($rows);
+
+        $this->assertEquals(7.5, $shown);
+        $this->assertEquals($shown, (float) ProductsVariation::withoutGlobalScope('cms_draft_flag')->where('slug', $row['variation_slug'])->firstOrFail()->price);
     }
 }

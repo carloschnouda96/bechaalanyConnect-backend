@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use App\Support\CmsDraftFlag;
+use App\Support\CmsRecordVersion;
 use App\Support\PhoneNumber;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
 use App\Http\Controllers\Controller;
@@ -48,7 +49,10 @@ class OrdersController extends Controller
     public static function calculateTotalProfit(): ?float
     {
         try {
-            $profit = Order::where('statuses_id', Order::STATUS_APPROVED)
+            // Without the list's search scope: it narrowed this total to the searched rows for
+            // a role admin, so a search for one order showed that order's profit.
+            $profit = Order::withoutGlobalScope(\App\Http\Middleware\SanitizeCmsListFilters::SEARCH_SCOPE)
+                ->where('statuses_id', Order::STATUS_APPROVED)
                 // INNER JOIN: orders whose variation was deleted drop out entirely.
                 // orders.product_variation_id still has no foreign key.
                 ->join('products_variations', 'orders.product_variation_id', '=', 'products_variations.id')
@@ -102,6 +106,30 @@ class OrdersController extends Controller
         $request->merge(['recipient_phone_number' => PhoneNumber::toLebaneseNational($new)]);
     }
 
+    /**
+     * The same lock for the account or player ID: once a supplier has the order it was sent
+     * for the stored ID, and changing ours would only make the record name an account that
+     * was never topped up.
+     */
+    private function guardRecipientUser(Request $request, int $id): void
+    {
+        if (!$request->has('recipient_user')) {
+            return;
+        }
+
+        $order = Order::withoutGlobalScope('cms_draft_flag')->find($id);
+
+        if (!$order || blank($order->external_order_id)) {
+            return;
+        }
+
+        if (trim((string) $request->input('recipient_user')) !== trim((string) ($order->recipient_user ?? ''))) {
+            throw ValidationException::withMessages([
+                'recipient_user' => ['A supplier already has this order; its recipient can no longer be changed here.'],
+            ]);
+        }
+    }
+
     public function update(Request $request, $id)
     {
         // Validated before the vendor write so an out-of-range status is rejected
@@ -119,20 +147,40 @@ class OrdersController extends Controller
         CmsDraftFlag::strip($request);
 
         $this->guardRecipientPhone($request, (int) $id);
+        $this->guardRecipientUser($request, (int) $id);
 
-        $redirect = $this->cmsPageController->update($request, $id, 'orders', 'App\Order', self::class);
+        // The row is held through the vendor save. The vendor writes back every field the
+        // form loaded, so a form opened before a colleague's decision or the supplier's
+        // delivery would put the old status and an empty code back.
+        $before = null;
+
+        $redirect = DB::transaction(function () use ($request, $id, &$before) {
+            $current = Order::withoutGlobalScope('cms_draft_flag')->whereKey($id)->lockForUpdate()->first();
+            $before = $current ? (int) $current->statuses_id : null;
+
+            if ($current && CmsRecordVersion::isStale($request->input(CmsRecordVersion::FIELD), $current)) {
+                throw ValidationException::withMessages([CmsRecordVersion::FIELD => [CmsRecordVersion::MESSAGE]]);
+            }
+
+            return $this->cmsPageController->update($request, $id, 'orders', 'App\Order', self::class);
+        });
 
         try {
             $outcome = $this->applyStatusChange((int) $id);
         } catch (InsufficientCreditsException|SupplierFailedOrderException|StatusChangeRefusedException $e) {
-            // Undo the vendor's status write: the ledger is still settled at the old
-            // status, so leaving the new one would desynchronise them.
-            Order::withoutGlobalScope('cms_draft_flag')
-                ->where('id', $id)
-                ->update(['statuses_id' => $e->revertTo]);
+            $this->undoRefusedStatus((int) $id, $e->revertTo);
 
             // 422 renders as a bullet list in the CMS toast (see main.js:414).
             throw ValidationException::withMessages(['statuses_id' => [$e->getMessage()]]);
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            // Anything else. The status was already saved, so left alone the order would
+            // read Rejected with nothing refunded (or Approved with nothing charged).
+            Log::error('Order status change failed; status put back', ['order_id' => (int) $id, 'exception' => $e]);
+            $this->undoRefusedStatus((int) $id, $before ?? Order::STATUS_PENDING);
+
+            throw ValidationException::withMessages(['statuses_id' => [self::UNEXPECTED]]);
         }
 
         // Side effects run OUTSIDE the transaction, driven by what actually happened
@@ -225,11 +273,15 @@ class OrdersController extends Controller
                 $applied++;
             } catch (InsufficientCreditsException|SupplierFailedOrderException|StatusChangeRefusedException $e) {
                 // Put this one back and keep going.
-                Order::withoutGlobalScope('cms_draft_flag')
-                    ->where('id', $id)
-                    ->update(['statuses_id' => $e->revertTo]);
+                $this->undoRefusedStatus((int) $id, $e->revertTo);
 
                 $failures[] = "#{$id}: " . $e->getMessage();
+            } catch (\Throwable $e) {
+                // One order that cannot be settled must not stop the run half way.
+                Log::error('Order status change failed; status put back', ['order_id' => (int) $id, 'exception' => $e]);
+                $this->undoRefusedStatus((int) $id, $previous);
+
+                $failures[] = "#{$id}: " . self::UNEXPECTED;
             }
         }
 
@@ -249,20 +301,39 @@ class OrdersController extends Controller
     }
 
     /**
+     * Take back a status write the money rules refused.
+     *
+     * The status goes back to what the ledger reflects NOW, in one statement. Writing the value
+     * read before the refusal put "Rejected" over a colleague's approval that had settled in
+     * between, leaving an order shown as rejected while the customer stayed charged.
+     */
+    private const UNEXPECTED = 'The status could not be changed because of an unexpected error. Nothing was charged or refunded. Try again, and report it if it happens again.';
+
+    private function undoRefusedStatus(int $id, int $fallback): void
+    {
+        Order::withoutGlobalScope('cms_draft_flag')
+            ->where('id', $id)
+            ->update(['statuses_id' => DB::raw('COALESCE(credits_applied_status, ' . (int) $fallback . ')')]);
+
+        // The supplier can have delivered while the refused status was briefly stored. The
+        // engine then saw a rejected order and announced nothing, so announce it now that the
+        // order is Approved again. Once per delivery: the notifier keys on the order.
+        $order = Order::withoutGlobalScope('cms_draft_flag')->find($id);
+        if ($order
+            && (int) $order->statuses_id === Order::STATUS_APPROVED
+            && $order->external_status === SupplierOrderResult::COMPLETED) {
+            app(OrderOutcomeNotifier::class)->delivered($id, OrderOutcomeNotifier::TRIGGER_SUPPLIER_COMPLETED);
+        }
+    }
+
+    /**
      * The money has already moved. With the sync queue driver a supplier error surfaces
      * here, and one bad order must not strand the rest of a bulk run. external_source is
      * already set, so Supplier health lists this order for a retry.
      */
     private function dispatchFulfillment(int $id): void
     {
-        try {
-            FulfillSupplierOrderJob::dispatch($id);
-        } catch (\Throwable $e) {
-            Log::critical('Supplier fulfillment could not start; order stays approved and unplaced', [
-                'order_id' => $id,
-                'error' => $e->getMessage(),
-            ]);
-        }
+        FulfillSupplierOrderJob::dispatchSafely($id);
     }
 
     /** One human sentence describing what a bulk run actually did. */
@@ -373,6 +444,12 @@ class OrdersController extends Controller
 
                 $total = (float) $order->total_price;
                 $delta = $this->deltaFor($applied, $current, $total);
+
+                // Rejected back to Pending takes the money again, which is a charge on an
+                // account nobody can see. Same rule as the approval above.
+                if ($user->trashed() && $delta < 0) {
+                    throw new StatusChangeRefusedException($applied, 'This customer\'s account is deleted, and this change would charge it. Restore the account from Deleted records first.');
+                }
 
                 if ($delta < 0 && (float) $user->credits_balance < abs($delta)) {
                     throw new InsufficientCreditsException(

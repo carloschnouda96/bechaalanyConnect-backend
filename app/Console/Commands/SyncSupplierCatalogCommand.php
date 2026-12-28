@@ -20,6 +20,9 @@ abstract class SyncSupplierCatalogCommand extends Command
      */
     public const LOCK_SECONDS = 3600;
 
+    /** Printed after the supplier's name when another run holds the lock (exit code 0). */
+    public const ALREADY_RUNNING = 'sync is already running';
+
     public static function lockName(string $key): string
     {
         return 'supplier-sync:' . $key;
@@ -53,7 +56,7 @@ abstract class SyncSupplierCatalogCommand extends Command
         $lock = Cache::lock(self::lockName($key), self::LOCK_SECONDS);
 
         if (!$lock->get()) {
-            $this->warn(ucfirst($key) . ' sync is already running — skipped.');
+            $this->warn(ucfirst($key) . ' ' . self::ALREADY_RUNNING . ' — skipped.');
             return self::SUCCESS;
         }
 

@@ -35,7 +35,7 @@ class SocialiteController extends Controller
             }
         } else {
             $user = User::create([
-                'username' => $googleUser->name,
+                'username' => User::handleFrom($googleUser->name),
                 'email' => $googleUser->email,
                 'google_id' => $googleUser->id,
                 'password' => bcrypt(str()->random(24)), // random password
@@ -86,6 +86,14 @@ class SocialiteController extends Controller
         $user = User::where('google_id', $claims['sub'])->first()
             ?? User::findByExactEmail($claims['email']);
 
+        // A deleted customer: the address still holds its row, so creating one hit the unique
+        // index and answered 500. The same refusal a password sign-in gets.
+        if (!$user && User::onlyTrashed()
+            ->where(fn ($q) => $q->where('google_id', $claims['sub'])->orWhere('email', $claims['email']))
+            ->exists()) {
+            return response()->json(['message' => __('auth.failed')], 401);
+        }
+
         if (!$user && User::where('email', $claims['email'])->exists()) {
             return response()->json([
                 'message' => __('api.auth.google_email_conflict'),
@@ -124,14 +132,14 @@ class SocialiteController extends Controller
 
             // Don't clobber a username the user chose themselves with their Google
             // display name; only fill it if we have nothing.
-            if (blank($user->username) && filled($claims['name'])) {
-                $attributes['username'] = $claims['name'];
+            if (blank($user->username)) {
+                $attributes['username'] = User::handleFrom($claims['name'] ?: strstr($claims['email'], '@', true));
             }
 
             $user->update($attributes);
         } else {
             $user = User::create([
-                'username' => $claims['name'] ?: strstr($claims['email'], '@', true),
+                'username' => User::handleFrom($claims['name'] ?: strstr($claims['email'], '@', true)),
                 'email' => $claims['email'],
                 'google_id' => $claims['sub'],
                 'password' => bcrypt(str()->random(40)),

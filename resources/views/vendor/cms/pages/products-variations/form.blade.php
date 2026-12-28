@@ -317,6 +317,9 @@
         </div>
 
     </form>
+    @if (isset($row))
+        @include('cms::pages/_partials/record-version', ['model' => \App\ProductsVariation::class, 'id' => $row['id']])
+    @endif
 
     <script>
         (function () {

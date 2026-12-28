@@ -10,6 +10,7 @@ use App\Services\Suppliers\Contracts\ParksBeforeWrite;
 use App\Services\Suppliers\Contracts\SupplierConnector;
 use App\Services\Suppliers\SupplierApiException;
 use App\Services\Suppliers\SupplierIndeterminateException;
+use App\Services\Suppliers\SupplierOrderFulfillment;
 use App\Services\Suppliers\SupplierOrderResult;
 use App\Services\Suppliers\SupplierProduct;
 use App\Services\Topupapp\TopupappBusinessException;
@@ -277,6 +278,9 @@ class TopupappConnector implements SupplierConnector, ParksBeforeWrite, HasCredi
             $field = $this->idFieldOf($variation) ?? 'player_id';
             $body['required_fields'] = [$field => trim((string) $order->recipient_user)];
         }
+
+        // The live product was read since the order was checked.
+        SupplierOrderFulfillment::assertStillToSend($order);
 
         try {
             $created = $this->client->createOrder($body);

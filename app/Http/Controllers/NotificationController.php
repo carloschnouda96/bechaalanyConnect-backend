@@ -5,7 +5,9 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use App\CreditsTransfer;
+use App\Support\Money;
 use App\UserNotification;
 
 class NotificationController extends Controller
@@ -247,11 +249,17 @@ class NotificationController extends Controller
      */
     private static function composeMessage(string $key, array $params, ?string $locale = null): string
     {
+        // Formatted here and not where it is stored, so older rows read the same way.
+        if (is_numeric($params['amount'] ?? null)) {
+            $params['amount'] = '$' . Money::trimmed($params['amount']);
+        }
+
         $message = trans($key, $params, $locale);
 
         // The admin's free-text reason is in whatever language they typed it in; only
-        // the label around it is translated.
-        $reason = $params['reason'] ?? null;
+        // the label around it is translated. Older approvals carry the reason of a
+        // rejection staff had made by mistake.
+        $reason = $key === 'notifications.credit_rejected' ? ($params['reason'] ?? null) : null;
         if (filled($reason)) {
             $message .= trans('notifications.reason_suffix', ['reason' => $reason], $locale);
         }
@@ -342,7 +350,7 @@ class NotificationController extends Controller
                 ->first();
 
             if (!$notification) {
-                return response()->json(['error' => __('api.notifications.not_found')], 404);
+                return response()->json(['message' => __('api.notifications.not_found'), 'code' => 'not_found'], 404);
             }
 
             // Delete the notification
@@ -353,10 +361,10 @@ class NotificationController extends Controller
                 'deleted_id' => $id
             ], 200);
         } catch (\Exception $e) {
-            return response()->json([
-                'error' => __('api.notifications.delete_failed'),
-                'message' => $e->getMessage()
-            ], 500);
+            // The exception text (SQL, paths) stays in the log.
+            Log::error('Deleting a notification failed', ['exception' => $e]);
+
+            return response()->json(['error' => __('api.notifications.delete_failed')], 500);
         }
     }
 
@@ -395,10 +403,9 @@ class NotificationController extends Controller
                 'deleted_count' => $deletedCount
             ], 200);
         } catch (\Exception $e) {
-            return response()->json([
-                'error' => __('api.notifications.delete_read_failed'),
-                'message' => $e->getMessage()
-            ], 500);
+            Log::error('Deleting read notifications failed', ['exception' => $e]);
+
+            return response()->json(['error' => __('api.notifications.delete_read_failed')], 500);
         }
     }
 
@@ -470,7 +477,7 @@ class NotificationController extends Controller
             ->first();
 
         if (!$notification) {
-            return response()->json(['error' => __('api.notifications.not_found')], 404);
+            return response()->json(['message' => __('api.notifications.not_found'), 'code' => 'not_found'], 404);
         }
 
         // Mark as read if not already
@@ -642,7 +649,7 @@ class NotificationController extends Controller
      */
     private static function renderDefault(string $key, array $params): string
     {
-        return self::composeMessage($key, $params, config('app.locale'));
+        return self::composeMessage($key, $params, config('app.default_locale'));
     }
 
     /** Which notifications.* line a credits status maps to. */

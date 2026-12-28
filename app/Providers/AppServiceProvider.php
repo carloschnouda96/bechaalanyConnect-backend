@@ -18,6 +18,9 @@ class AppServiceProvider extends ServiceProvider
     {
         // One registry instance maps each external_source key to its connector.
         $this->app->singleton(SupplierRegistry::class);
+
+        // Request limits that hold when requests arrive together.
+        $this->app->bind(\Illuminate\Routing\Middleware\ThrottleRequests::class, \App\Http\Middleware\ExactThrottleRequests::class);
     }
 
     /**

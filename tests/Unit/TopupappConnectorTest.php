@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Models\User;
 use App\Order;
 use App\Product;
 use App\ProductsVariation;
@@ -15,6 +16,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Tests\Concerns\CreatesCatalog;
 use Tests\TestCase;
 
 /**
@@ -24,6 +26,8 @@ use Tests\TestCase;
  */
 class TopupappConnectorTest extends TestCase
 {
+    use CreatesCatalog;
+
     private const BASE = 'https://topupapp.test/api/v2/b2b';
 
     protected function setUp(): void
@@ -46,10 +50,25 @@ class TopupappConnectorTest extends TestCase
         return app(TopupappConnector::class);
     }
 
+    /** Stored, as it always is by now: the connector reads it again right before it buys. */
     private function order(array $attrs = []): Order
     {
+        $user = User::create([
+            'username' => 'buyer_' . uniqid(),
+            'email' => 'buyer_' . uniqid() . '@example.test',
+            'password' => bcrypt('secret-Password1'),
+            'email_verified' => 1,
+            'credits_balance' => 0,
+            'total_purchases' => 0,
+            'received_amount' => 0,
+            'verification_statuses_id' => User::VERIFICATION_APPROVED,
+        ]);
+
         $order = new Order();
-        $order->id = 77;
+        $order->users_id = $user->id;
+        $order->product_variation_id = $this->createVariation(9.99, Product::TYPE_PHONE)->id;
+        $order->statuses_id = Order::STATUS_APPROVED;
+        $order->credits_applied_status = Order::STATUS_APPROVED;
         $order->quantity = 1;
         $order->total_price = 9.99;
         $order->external_order_uuid = 'uuid-topup-1';
@@ -57,6 +76,9 @@ class TopupappConnectorTest extends TestCase
         foreach ($attrs as $k => $v) {
             $order->{$k} = $v;
         }
+        // The uuid is unique and asserted on, so a test's next order takes it over.
+        Order::where('external_order_uuid', $order->external_order_uuid)->forceDelete();
+        $order->save();
 
         return $order;
     }

@@ -22,7 +22,9 @@ class OrderPresenter
         return [
             'id' => $order->id,
             'client_order_id' => $order->client_order_id,
-            'status' => self::statusName((int) $order->statuses_id),
+            // `completed` means delivered. An approved supplier order is still `pending` until the
+            // supplier confirms: a reseller that polls would otherwise release the goods early.
+            'status' => self::statusFor($order),
             'variation_id' => $order->product_variation_id,
             'product_name' => $variation?->product?->name,
             'variation_name' => $variation?->name,
@@ -36,24 +38,22 @@ class OrderPresenter
                 : (object) [],
             // Codes are only released once the order is completed, exactly as the
             // storefront shows them.
-            'codes' => (int) $order->statuses_id === Order::STATUS_APPROVED ? self::codes($order->code) : [],
+            'codes' => $order->deliveryStatus() === Order::DELIVERY_DELIVERED ? self::codes($order->code) : [],
             'created_at' => optional($order->created_at)->toIso8601String(),
             'updated_at' => optional($order->updated_at)->toIso8601String(),
         ];
     }
 
-    public static function statusNames(): array
-    {
-        return [
-            Order::STATUS_APPROVED => 'completed',
-            Order::STATUS_REJECTED => 'rejected',
-            Order::STATUS_PENDING => 'pending',
-        ];
-    }
+    /** The three statuses the API reports. */
+    public const STATUSES = ['pending', 'completed', 'rejected'];
 
-    public static function statusName(int $statusId): string
+    public static function statusFor(Order $order): string
     {
-        return self::statusNames()[$statusId] ?? 'pending';
+        return match ($order->deliveryStatus()) {
+            Order::DELIVERY_DELIVERED => 'completed',
+            Order::DELIVERY_REJECTED => 'rejected',
+            default => 'pending',
+        };
     }
 
     /** `orders.code` is HTML with one `<li>` per code (see order-codes.tsx). */

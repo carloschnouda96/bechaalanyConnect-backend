@@ -33,6 +33,15 @@ use LogicException;
  */
 class CreditLedger
 {
+    /** `users.credits_balance` is decimal(12,3). */
+    public const MAX_BALANCE = 999999999.999;
+
+    /** Whether adding $delta would take this (locked) user's balance past the column. */
+    public static function exceedsLimit($lockedUser, $delta): bool
+    {
+        return (float) $delta > 0 && round((float) $lockedUser->credits_balance + (float) $delta, 3) > self::MAX_BALANCE;
+    }
+
     /**
      * Apply a signed delta to a user's balance and record why.
      *
@@ -65,6 +74,12 @@ class CreditLedger
 
         if ($delta === 0.0 && $reason !== CreditLedgerEntry::REASON_OPENING_BALANCE) {
             return null;
+        }
+
+        // Refused by name. Left to MySQL this was an "out of range" SQL error, a 500 with the
+        // caller's status already changed.
+        if (self::exceedsLimit($lockedUser, $delta)) {
+            throw new BalanceLimitException();
         }
 
         [$actorType, $actorId] = self::resolveActor($actorType, $actorId);

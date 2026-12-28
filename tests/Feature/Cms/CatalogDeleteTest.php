@@ -163,7 +163,8 @@ class CatalogDeleteTest extends TestCase
             ->assertRedirect();
 
         $this->assertStringContainsString('imported from yassen', session('success'));
-        $this->assertStringContainsString('import excluded', session('success'));
+        $this->assertStringNotContainsString('import excluded', session('success'));
+        $this->assertStringContainsString('keep it off the storefront, untick "is active"', session('success'));
     }
 
     public function test_a_product_with_no_orders_is_deleted(): void
@@ -176,5 +177,22 @@ class CatalogDeleteTest extends TestCase
 
         $this->assertNull(Product::withoutGlobalScope('cms_draft_flag')->find($variation->product_id));
         $this->assertNull(ProductsVariation::withoutGlobalScope('cms_draft_flag')->find($variation->id));
+    }
+
+    /** The generic refusal: it says which page still uses the record, and returns to the list. */
+    public function test_a_blocked_delete_elsewhere_names_what_uses_the_record(): void
+    {
+        $free = \App\Category::create(['slug' => 'free-' . uniqid(), 'is_active' => 1]);
+        $used = $this->createVariation()->product->subcategory->category_id;
+        $list = '/' . config('hellotree.cms_route_prefix') . '/categories';
+
+        $this->actingAs($this->admin(), 'admin')->delete($list . '/' . $used)->assertRedirect($list);
+        $this->assertStringContainsString('Products', session('success'));
+        $this->assertStringNotContainsString('order that uses this product', session('success'));
+        $this->assertTrue(session('error'));
+
+        $this->actingAs($this->admin(), 'admin')->delete($list . '/' . $free->id . ',' . $used)->assertRedirect($list);
+        $this->assertStringContainsString('1 of the 2 selected records was deleted', session('success'));
+        $this->assertNull(\App\Category::find($free->id));
     }
 }

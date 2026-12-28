@@ -11,7 +11,8 @@
     - Profile and Logout are reachable below lg, where the vendor hid them with no other
       way to log out;
     - a flashed `error` is shown. The vendor opened the toast for it but printed only
-      `success`, so a refused action showed an empty green box.
+      `success`, so a refused action showed an empty green box. A flashed `warning` is
+      shown in amber.
 --}}
 @extends('cms::layouts/main')
 
@@ -117,6 +118,10 @@
             @elseif (Session::has('error'))
                 <div class="toast bc-toast-error text-center px-5 py-3">
                     {{ Session::get('error') }}
+                </div>
+            @elseif (Session::has('warning'))
+                <div class="toast bc-toast-warning text-center px-5 py-3">
+                    {{ Session::get('warning') }}
                 </div>
             @endif
             <div class="toast text-center error transition px-5 py-3">

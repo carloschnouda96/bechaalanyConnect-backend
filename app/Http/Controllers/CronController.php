@@ -3,7 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Services\Suppliers\SupplierRegistry;
+use App\Services\TwoFactor\RememberedDevices;
 use Illuminate\Http\JsonResponse;
+use App\Support\ExpiredTokens;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Log;
@@ -34,7 +36,20 @@ class CronController extends Controller
 
         // Piggybacks on this hourly hit so production needs no extra wget line.
         // Removes storefront login tokens more than a day past their 30-day expiry.
-        Artisan::call('sanctum:prune-expired', ['--hours' => 24]);
+        // A query, not `sanctum:prune-expired`: Sanctum registers that command for the console
+        // only, so here it threw and every hourly sync answered 500. Never fails the sync.
+        try {
+            ExpiredTokens::prune(24);
+        } catch (\Throwable $e) {
+            Log::error('Pruning expired login tokens failed', ['exception' => $e]);
+        }
+
+        // Kernel.php schedules this daily, but nothing runs schedule:run in production.
+        try {
+            app(RememberedDevices::class)->pruneExpired();
+        } catch (\Throwable $e) {
+            Log::error('Pruning expired remembered devices failed', ['exception' => $e]);
+        }
 
         return $response;
     }
@@ -125,7 +140,19 @@ class CronController extends Controller
 
         try {
             $ran = [];
-            foreach ($this->registry->enabled() as $connector) {
+            $connectors = $this->registry->enabled();
+
+            // A switched-off supplier buys nothing new, but the orders it already holds are
+            // still followed to the end.
+            if ($action === 'check-orders') {
+                foreach ($this->registry->switchedOffHoldingOrders() as $connector) {
+                    if ($connector->isConfigured()) {
+                        $connectors[] = $connector;
+                    }
+                }
+            }
+
+            foreach ($connectors as $connector) {
                 $key = $connector->key();
                 Artisan::call("{$key}:{$action}");
                 $ran[] = $key;
@@ -136,9 +163,10 @@ class CronController extends Controller
                 Artisan::call('bycel:reconcile', ['--auto-fail' => true]);
             }
 
-            // Order emails that never went out. No schedule:run in production, so it rides
-            // on the five-minute poll.
+            // Refunds that failed when the supplier refused the order, then order emails that
+            // never went out. No schedule:run in production, so both ride on the five-minute poll.
             if ($action === 'check-orders') {
+                Artisan::call('orders:retry-refunds');
                 Artisan::call('orders:outcome-mail:retry');
             }
 

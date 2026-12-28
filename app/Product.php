@@ -54,6 +54,19 @@ class Product extends Model  implements TranslatableContract
     use \App\Concerns\AppendsToCmsOrder;
 
     /**
+     * The texts a serialised product reads (its own, its subcategory's and its category's), for
+     * with(). A list that leaves them out runs one query per row for each.
+     */
+    public static function textRelations(string $prefix = ''): array
+    {
+        return [
+            $prefix . 'translations',
+            $prefix . 'subcategory.translations',
+            $prefix . 'subcategory.category.translations',
+        ];
+    }
+
+    /**
      * `supplier_status` values. NULL means "not supplier-managed" (a platform
      * product) and is treated the same as AVAILABLE by sellable().
      *

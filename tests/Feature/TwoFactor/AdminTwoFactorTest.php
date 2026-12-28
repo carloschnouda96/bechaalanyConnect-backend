@@ -211,6 +211,92 @@ class AdminTwoFactorTest extends TestCase
         $this->assertSame(1, AdminTwoFactorEvent::where('admin_id', $admin->id)->where('event', 'reset_by_cli')->count());
     }
 
+    /**
+     * Guesses sent at the same moment each start from the same copy of the session, so a count
+     * kept there never passed 1. Modelled here by replaying the first session on every request.
+     */
+    public function test_guesses_sent_together_cannot_pass_the_cap_of_five(): void
+    {
+        $admin = $this->admin();
+        $this->enrol($admin);
+        $this->password($admin);
+        $atStart = ['admin_2fa_pending' => session('admin_2fa_pending')];
+
+        for ($i = 0; $i < 12; $i++) {
+            $this->withSession($atStart)->post("/{$this->prefix}/two-factor/challenge", ['code' => '000000']);
+        }
+
+        $this->assertSame(5, AdminTwoFactorEvent::where('admin_id', $admin->id)->where('event', 'challenge_failed')->count(), 'more than five codes were checked for one sign-in');
+    }
+
+    public function test_a_recovery_code_typed_in_the_reset_form_is_not_used_up(): void
+    {
+        $actor = $this->admin();
+        $this->enrol($actor);
+        $codes = $this->service()->regenerate($actor);
+        $target = $this->admin();
+        $this->enrol($target);
+        $actor = Admin::find($actor->id);
+
+        $this->actingAs($actor, 'admin')->withSession(['admin_2fa_stamp' => $this->service()->stamp($actor)])
+            ->put("/{$this->prefix}/admin-security/{$target->id}/reset-two-factor", ['reason' => 'lost phone', 'code' => $codes[0]]);
+
+        $this->assertTrue($this->service()->isEnrolled($target), 'a recovery code must not reset another admin');
+        $this->assertCount(count($codes), $this->service()->find($actor)->recoveryHashes(), 'the recovery code was spent on a refused form');
+        $this->get("/{$this->prefix}/home")->assertOk();
+        $this->assertAuthenticatedAs($actor, 'admin');
+    }
+
+    public function test_a_recovery_code_cannot_mint_new_recovery_codes_and_is_not_used_up(): void
+    {
+        $admin = $this->admin();
+        $this->enrol($admin);
+        $codes = $this->service()->regenerate($admin);
+        $admin = Admin::find($admin->id);
+        $before = $this->service()->find($admin)->recoveryHashes();
+
+        $this->actingAs($admin, 'admin')->withSession(['admin_2fa_stamp' => $this->service()->stamp($admin)])
+            ->put("/{$this->prefix}/profile/two-factor/recovery-codes", ['code' => $codes[0]]);
+
+        $this->assertSame($before, $this->service()->find($admin)->recoveryHashes());
+    }
+
+    /** Voluntary 2FA: an open password-only session could enrol a phone of its own and lock the owner out. */
+    public function test_enrolling_from_the_profile_needs_the_current_password(): void
+    {
+        config(['admin_two_factor.enforced' => false]);
+        $admin = $this->admin();
+        $this->password($admin);
+        $this->assertAuthenticatedAs($admin, 'admin');
+        $this->get("/{$this->prefix}/profile/two-factor")->assertOk();
+        $secret = \App\AdminTwoFactor::where('admin_id', $admin->id)->first()->secret;
+        $url = "/{$this->prefix}/profile/two-factor/enrol";
+
+        $this->put($url, ['code' => app(Totp::class)->codeAt($secret)]);
+        $this->assertFalse($this->service()->isEnrolled($admin), 'enrolled with no password');
+
+        $this->put($url, ['code' => app(Totp::class)->codeAt($secret), 'current_password' => 'not-the-password']);
+        $this->assertFalse($this->service()->isEnrolled($admin), 'enrolled with a wrong password');
+
+        $this->put($url, ['code' => app(Totp::class)->codeAt($secret), 'current_password' => self::PASSWORD]);
+        $this->assertTrue($this->service()->isEnrolled($admin));
+    }
+
+    /** With the switch off no second factor was given, so the session must not survive the switch coming back. */
+    public function test_a_session_opened_while_the_switch_was_off_ends_when_it_is_back_on(): void
+    {
+        $admin = $this->admin();
+        $this->enrol($admin);
+
+        config(['admin_two_factor.enabled' => false]);
+        $this->password($admin)->assertRedirect();
+        $this->get("/{$this->prefix}/home")->assertOk();
+
+        config(['admin_two_factor.enabled' => true]);
+        $this->get("/{$this->prefix}/home")->assertRedirect();
+        $this->assertGuest('admin');
+    }
+
     public function test_profile_and_security_pages_render(): void
     {
         $admin = $this->admin();

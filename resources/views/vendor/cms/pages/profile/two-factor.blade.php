@@ -40,7 +40,14 @@
             <form method="post" action="{{ route('admin-2fa-profile') }}/enrol" style="max-width:360px">
                 @csrf
                 <input type="hidden" name="_method" value="PUT">
-                <div class="form-group"><input type="text" name="code" class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></div>
+                <div class="form-group">
+                    <label for="tf-enrol-code">Code from the app</label>
+                    <input type="text" id="tf-enrol-code" name="code" class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+                </div>
+                <div class="form-group">
+                    <label for="tf-enrol-password">Your current password</label>
+                    <input type="password" id="tf-enrol-password" name="current_password" class="form-control" autocomplete="current-password" required>
+                </div>
                 <button class="btn btn-primary btn-sm">Verify and turn on</button>
             </form>
         @endif

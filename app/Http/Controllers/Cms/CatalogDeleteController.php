@@ -142,7 +142,7 @@ class CatalogDeleteController extends Controller
 
         if ($blocking['live'] > 0) {
             $parts[] = $subject . ' has ' . $blocking['live'] . ' order(s) against it. '
-                . 'Order history has to be kept, so it cannot be deleted — untick "is active" '
+                . 'Order history has to be kept, so it cannot be deleted. Untick "is active" '
                 . 'to hide it from the storefront instead.';
         }
 
@@ -154,8 +154,8 @@ class CatalogDeleteController extends Controller
         }
 
         if ($supplier = $this->supplierOf($route, $ids)) {
-            $parts[] = 'Note: this is imported from ' . $supplier . '. The next catalog sync '
-                . 'recreates it unless "import excluded" is ticked on the product.';
+            $parts[] = 'Note: this is imported from ' . $supplier . ', so the next catalog sync would create '
+                . 'a deleted one again. To keep it off the storefront, untick "is active".';
         }
 
         return implode(' ', $parts);

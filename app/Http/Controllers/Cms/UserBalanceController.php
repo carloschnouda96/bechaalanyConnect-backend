@@ -44,7 +44,9 @@ class UserBalanceController extends Controller
         $data = $request->validate([
             'amount' => [
                 'required',
-                'regex:/^-?\d{1,9}(\.\d{1,2})?$/',
+                // Three decimals, like the balance itself: with two, a balance of 98.574
+                // could never be brought to zero.
+                'regex:/^-?\d{1,9}(\.\d{1,3})?$/',
                 function (string $attribute, $value, Closure $fail) {
                     if ((float) $value === 0.0) {
                         $fail('The amount cannot be zero.');
@@ -54,7 +56,7 @@ class UserBalanceController extends Controller
             'reason' => ['required', 'string', 'max:500'],
             'token' => ['required', 'uuid'],
         ], [
-            'amount.regex' => 'Enter an amount with at most 2 decimals, negative to remove credit.',
+            'amount.regex' => 'Enter an amount with at most 3 decimals, negative to remove credit.',
         ]);
 
         $amount = (float) $data['amount'];
@@ -67,6 +69,13 @@ class UserBalanceController extends Controller
                     throw ValidationException::withMessages([
                         'amount' => 'This would take the balance below zero. Current balance: '
                             . number_format((float) $user->credits_balance, 3) . '.',
+                    ]);
+                }
+
+                if (CreditLedger::exceedsLimit($user, $amount)) {
+                    throw ValidationException::withMessages([
+                        'amount' => (new \App\Services\Credits\BalanceLimitException())->getMessage()
+                            . ' Current balance: ' . number_format((float) $user->credits_balance, 3) . '.',
                     ]);
                 }
 

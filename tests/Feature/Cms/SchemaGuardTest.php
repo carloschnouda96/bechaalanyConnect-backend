@@ -124,6 +124,33 @@ class SchemaGuardTest extends TestCase
     /**
      * Every column the CMS forces NULLable must be restored to NOT NULL.
      */
+    /**
+     * A reseller's reference must be compared exactly: "SHOP-a1" and "SHOP-A1" are two
+     * orders. A CMS save rebuilds the column with the table's case-insensitive collation.
+     */
+    public function test_guard_restores_the_exact_collation_of_the_reseller_reference(): void
+    {
+        $collation = fn () => DB::selectOne(
+            "SELECT COLLATION_NAME AS c FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'orders' AND COLUMN_NAME = 'client_order_id'"
+        )->c;
+
+        $this->assertSame('utf8mb4_bin', $collation(), 'run the migrations: the column should already be exact');
+
+        try {
+            // What the vendor's bare ->string()->nullable()->change() leaves behind.
+            DB::statement('ALTER TABLE `orders` MODIFY COLUMN `client_order_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL');
+            $this->assertSame('utf8mb4_unicode_ci', $collation());
+
+            $result = (new SchemaGuard())->repair('orders');
+
+            $this->assertSame('utf8mb4_bin', $collation());
+            $this->assertNotEmpty($result['applied']);
+        } finally {
+            DB::statement('ALTER TABLE `orders` MODIFY COLUMN `client_order_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL DEFAULT NULL');
+        }
+    }
+
     public function test_guard_restores_not_null(): void
     {
         $table = 'supplier_categories';
@@ -245,5 +272,17 @@ class SchemaGuardTest extends TestCase
         $this->assertNotSame('yassen', $guard::comparableDefault("'swift'", true));
         $this->assertNotSame($guard::comparableType('longtext'), $guard::comparableType('json'));
         $this->assertSame('NULL', $guard::comparableDefault('NULL'));
+    }
+
+    /** The poll runs every 5 minutes for each supplier; without this index it reads every order ever placed (CR-010). */
+    public function test_the_supplier_poll_has_an_index_and_the_guard_keeps_it(): void
+    {
+        $index = 'orders_external_source_status_index';
+        $this->assertTrue($this->indexExists('orders', $index));
+
+        $plan = DB::select("EXPLAIN SELECT * FROM orders WHERE external_source = 'yassen' AND external_status = 'pending'");
+        $this->assertStringContainsString($index, (string) $plan[0]->possible_keys);
+
+        $this->assertArrayHasKey($index, \App\Services\Cms\SchemaManifest::tables()['orders']['indexes']);
     }
 }

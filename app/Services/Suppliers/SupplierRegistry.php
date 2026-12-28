@@ -60,6 +60,16 @@ class SupplierRegistry
         return isset(self::MAP[$key]);
     }
 
+    /**
+     * Every registered source key.
+     *
+     * @return string[]
+     */
+    public static function keys(): array
+    {
+        return array_keys(self::MAP);
+    }
+
     public function get(?string $key): ?SupplierConnector
     {
         if ($key === null || !isset(self::MAP[$key])) {
@@ -88,6 +98,30 @@ class SupplierRegistry
         return array_values(array_filter(
             $this->all(),
             fn (SupplierConnector $c) => $c->isEnabled() && $c->isConfigured()
+        ));
+    }
+
+    /**
+     * Suppliers that are switched off but still hold open orders: pending at the supplier, or
+     * approved and never sent. Their orders are still followed and still shown to staff. Nothing
+     * new is bought from them.
+     *
+     * @return SupplierConnector[]
+     */
+    public function switchedOffHoldingOrders(): array
+    {
+        $holding = \App\Order::withoutGlobalScope('cms_draft_flag')
+            ->whereNotNull('external_source')
+            ->where(fn ($q) => $q
+                ->where('external_status', SupplierOrderResult::PENDING)
+                ->orWhere(fn ($u) => $u->where('statuses_id', \App\Order::STATUS_APPROVED)->whereNull('external_order_id')))
+            ->distinct()
+            ->pluck('external_source')
+            ->all();
+
+        return array_values(array_filter(
+            $this->all(),
+            fn (SupplierConnector $c) => !$c->isEnabled() && in_array($c->key(), $holding, true)
         ));
     }
 }

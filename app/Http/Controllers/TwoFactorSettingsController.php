@@ -18,7 +18,7 @@ class TwoFactorSettingsController extends Controller
     private function reauthOk(Request $request): bool
     {
         $user = $request->user();
-        if ($request->filled('current_password') && Hash::check((string) $request->input('current_password'), (string) $user->password)) {
+        if (is_string($request->input('current_password')) && $request->filled('current_password') && Hash::check($request->input('current_password'), (string) $user->password)) {
             return true;
         }
         // A sign-in made in the last 10 minutes counts only for an account that signs in with Google

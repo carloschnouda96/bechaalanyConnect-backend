@@ -44,14 +44,18 @@ class OrdersReport
         ];
     }
 
-    /** UTC [start, end] of the period, taken as whole days in the reporting timezone. */
+    /**
+     * UTC [start, end] of the period, taken as whole days in the reporting timezone. The end is
+     * the second before the next day starts: endOfDay() stops an hour early on the night the
+     * clocks go back, and the orders of that hour were in no report.
+     */
     public function bounds(): array
     {
         $tz = config('reports.orders.timezone', 'Asia/Beirut');
 
         return [
             CarbonImmutable::parse($this->criteria['from'], $tz)->startOfDay()->utc(),
-            CarbonImmutable::parse($this->criteria['to'], $tz)->endOfDay()->utc(),
+            CarbonImmutable::parse($this->criteria['to'], $tz)->addDay()->startOfDay()->utc()->subSecond(),
         ];
     }
 

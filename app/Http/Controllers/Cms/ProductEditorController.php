@@ -8,11 +8,14 @@ use App\ProductsVariation;
 use App\Services\Catalog\CatalogVisibility;
 use App\Services\Cms\CatalogCsv;
 use App\Services\Cms\VariationPricing;
+use App\Support\CmsRecordVersion;
+use App\Support\CmsSlug;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * The product page as the one place a product is set up: its own fields (the vendor
@@ -95,6 +98,10 @@ class ProductEditorController extends Controller
      */
     public function store(Request $request)
     {
+        if ($request->filled('slug')) {
+            $request->merge(['slug' => CmsSlug::free('products', (string) $request->input('slug'))]);
+        }
+
         $before = (int) Product::withoutGlobalScope('cms_draft_flag')->max('id');
 
         $redirect = $this->cms->store($request, 'products');
@@ -115,6 +122,24 @@ class ProductEditorController extends Controller
         $request->session()->flash('success', 'Product created. Now add its variations (amounts) below.');
 
         return url(config('hellotree.cms_route_prefix') . '/products/' . $created->id . '/edit#variations');
+    }
+
+    /** The vendor save, refused when the product changed after the form was opened. */
+    public function update(Request $request, $id)
+    {
+        return DB::transaction(function () use ($request, $id) {
+            $product = Product::withoutGlobalScope('cms_draft_flag')->whereKey($id)->lockForUpdate()->firstOrFail();
+
+            if (CmsRecordVersion::isStale($request->input(CmsRecordVersion::FIELD), $product)) {
+                throw ValidationException::withMessages([CmsRecordVersion::FIELD => [CmsRecordVersion::MESSAGE]]);
+            }
+
+            $request->merge(['slug' => $request->filled('slug')
+                ? CmsSlug::free('products', (string) $request->input('slug'), (int) $product->id)
+                : $product->slug]);
+
+            return $this->cms->update($request, $id, 'products');
+        });
     }
 
     /**
@@ -155,10 +180,13 @@ class ProductEditorController extends Controller
         $cost = (float) $data['cost_price'];
         $value = (float) $data['pricing_value'];
 
-        if (in_array($data['pricing_mode'], ['fixed', 'price'], true) && $value < 0) {
-            return $this->backToVariations($product)->withInput()->withErrors([
-                'quick_add' => 'A fixed price must be 0 or more.',
-            ]);
+        // The same limits as the price grid and the variation form.
+        $errors = $this->pricing->validate(collect([
+            ['column' => VariationPricing::PUBLIC, 'mode' => $data['pricing_mode'], 'value' => $value],
+        ]));
+
+        if ($errors) {
+            return $this->backToVariations($product)->withInput()->withErrors(['quick_add' => $errors[0]]);
         }
 
         $name = $data['name'][$primary];
@@ -177,8 +205,12 @@ class ProductEditorController extends Controller
             // derives the price from cost.
             // 'price' = the admin typed the selling price: store the % that yields it
             // (cost is required here and 0 is refused below, so there is always one).
-            if ($data['pricing_mode'] === 'price' && $cost > 0) {
-                $variation->profit_percentage = VariationPricing::percentFor($value, $cost);
+            $typedAsPercent = $data['pricing_mode'] === 'price' && $cost > 0
+                ? VariationPricing::exactPercentFor($value, $cost)
+                : null;
+
+            if ($typedAsPercent !== null) {
+                $variation->profit_percentage = $typedAsPercent;
             } elseif (in_array($data['pricing_mode'], ['fixed', 'price'], true)) {
                 $variation->price = $value;
                 $variation->manual_price = true;

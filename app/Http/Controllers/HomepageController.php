@@ -16,12 +16,15 @@ class HomepageController extends Controller
     public function index()
     {
         $bannerSwiper = BannerSwiper::orderBy('ht_pos')->get();
-        $homepageSettings = HomepageSetting::first();
+        $audience = CatalogAudience::fromRequest(request());
+        // Same rules as every other listing. Set here and not on the relation: a CMS page save
+        // rewrites that part of the model, and the CMS picker must keep showing every choice.
+        $homepageSettings = HomepageSetting::with(['featured_products' => fn ($query) => $query->listableFor($audience)->with(Product::textRelations())])->first();
         // Chosen and ordered in the CMS (Homepage Settings → Homepage categories).
         $categories = $homepageSettings
-            ? $homepageSettings->homepage_categories()->where('categories.is_active', 1)->get()->makeHidden('pivot')
+            ? $homepageSettings->homepage_categories()->where('categories.is_active', 1)->with('translations')->get()->makeHidden('pivot')
             : collect();
-        $latest_products = Product::orderBy('created_at', 'desc')->listableFor(CatalogAudience::fromRequest(request()))->take(4)->get();
+        $latest_products = Product::orderBy('created_at', 'desc')->listableFor($audience)->with(Product::textRelations())->take(4)->get();
         $seo = SeoPage::where('slug', 'home')->first();
 
         return response()->json([

@@ -69,8 +69,8 @@ class AdminSecurityController extends Controller
         if ($this->throttle->tooMany($owner, 'self')) {
             return back()->with('error', 'Too many wrong codes. Try again in a few minutes.');
         }
-        $result = $this->service->verify($actor, $data['code']);
-        if (! $result->ok || $result->method !== 'totp') {
+        $result = $this->service->verifyAuthenticator($actor, $data['code']);
+        if (! $result->ok) {
             $this->throttle->recordFailure($owner, 'self');
 
             return back()->with('error', 'Enter a current code from your own authenticator app.');

@@ -38,13 +38,15 @@ class OrdersReportRequest extends FormRequest
         ];
     }
 
+    /** Also run by the on-page preview, which validates its own input. */
     public function withValidator($validator): void
     {
         $validator->after(function ($validator) {
             if ($validator->errors()->has('from') || $validator->errors()->has('to')) {
                 return;
             }
-            $days = \Carbon\Carbon::parse($this->input('from'))->diffInDays(\Carbon\Carbon::parse($this->input('to'))) + 1;
+            $period = $validator->getData();
+            $days = \Carbon\Carbon::parse($period['from'])->diffInDays(\Carbon\Carbon::parse($period['to'])) + 1;
             $max = (int) config('reports.orders.max_days', 366);
             if ($days > $max) {
                 $validator->errors()->add('to', "A report can cover at most {$max} days; pick a shorter period.");

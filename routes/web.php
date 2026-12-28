@@ -61,3 +61,6 @@ Route::get('/', function () {
 
 // Reseller API documentation (public/openapi/reseller-v1.yaml, rendered by Redoc).
 Route::view('/api-docs', 'api-docs');
+
+// Over the vendor's GET /asset: a missing or refused path is a 404, not a 500.
+Route::get('/asset', 'App\Http\Controllers\Cms\CmsAssetController@show');

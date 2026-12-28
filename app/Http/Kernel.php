@@ -22,6 +22,8 @@ class Kernel extends HttpKernel
         \Illuminate\Foundation\Http\Middleware\ValidatePostSize::class,
         \App\Http\Middleware\TrimStrings::class,
         \Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull::class,
+        // A list where one value belongs (page[]=1) is dropped before it reaches a cast.
+        \App\Http\Middleware\SingleValueParameters::class,
     ];
 
     /**

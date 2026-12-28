@@ -18,6 +18,10 @@ use Illuminate\Validation\ValidationException;
  * A row in % mode whose variation has no cost is refused rather than saved: `price`
  * defaults to 0.00, so letting it through would sell that tier the product for free.
  *
+ * A price of 0 or less is refused when someone sets it. Not when a new cost re-prices the
+ * row: a supplier cost of 0 takes the variation out of stock, and refusing here would undo
+ * that whole update and leave it on sale at the old price.
+ *
  * Registered in AppServiceProvider, not as a booted() hook — the CMS regenerates the
  * model file above its custom-function markers on a page-schema save.
  */
@@ -25,10 +29,21 @@ class ProductPriceVariationObserver
 {
     public function saving(ProductPriceVariation $row): void
     {
-        if (!$row->isPercentMode()) {
-            return;
+        $setBySomeone = !$row->exists || $row->isDirty(['price', 'profit_percentage']);
+
+        if ($row->isPercentMode()) {
+            $this->resolvePrice($row);
         }
 
+        if ($setBySomeone && round((float) $row->price, 3) <= 0) {
+            throw ValidationException::withMessages([
+                $row->isPercentMode() ? 'profit_percentage' : 'price' => 'A user-type price must be above 0. Clear it to charge the public price instead.',
+            ]);
+        }
+    }
+
+    private function resolvePrice(ProductPriceVariation $row): void
+    {
         $variation = ProductsVariation::withoutGlobalScope('cms_draft_flag')->find($row->products_variations_id);
         $price = $variation ? $row->priceFromCost($variation) : null;
 

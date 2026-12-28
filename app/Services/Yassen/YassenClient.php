@@ -81,6 +81,11 @@ class YassenClient
             );
         }
 
+        // A 2xx that is not a JSON object says nothing about whether the purchase happened.
+        if ($response->successful() && !is_array($response->json())) {
+            throw new SupplierIndeterminateException("{$this->label} purchase outcome unknown: unreadable reply");
+        }
+
         return $this->decode($response, '/client/api/newOrder');
     }
 
@@ -114,7 +119,10 @@ class YassenClient
             );
         }
 
-        $body = $response->json() ?? [];
+        $body = $response->json();
+        if (!is_array($body)) {
+            $body = [];
+        }
 
         // The API signals in-body errors via a numeric `code` (e.g. 121 token error).
         $code = $body['code'] ?? null;

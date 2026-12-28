@@ -15,7 +15,7 @@
 @section('dashboard-content')
     <div class="card mx-lg-5 mx-2 py-4 px-4 mb-4">
         <div class="text-muted">Current balance</div>
-        <div style="font-size:1.5rem; font-weight:700;">{{ number_format((float) $user->credits_balance, 2) }}</div>
+        <div style="font-size:1.5rem; font-weight:700;">{{ \App\Support\Money::format($user->credits_balance) }}</div>
 
         <form method="post" action="{{ url($prefix . '/users/' . $user->id . '/balance') }}" class="mt-4">
             @csrf
@@ -24,7 +24,7 @@
 
             <div class="form-group">
                 <label for="amount">Amount</label>
-                <input id="amount" name="amount" class="form-control" required inputmode="decimal" value="{{ old('amount') }}" placeholder="10.00 to add, -10.00 to remove">
+                <input id="amount" name="amount" class="form-control" required inputmode="decimal" value="{{ old('amount') }}" placeholder="10.00 to add, -10.00 to remove (up to 3 decimals)">
                 @error('amount')<div class="text-danger small mt-1">{{ $message }}</div>@enderror
             </div>
 
@@ -52,8 +52,8 @@
                         @foreach ($entries as $entry)
                             <tr>
                                 <td>{{ $entry->created_at }}</td>
-                                <td>{{ number_format((float) $entry->amount, 2) }}</td>
-                                <td>{{ number_format((float) $entry->balance_after, 2) }}</td>
+                                <td>{{ \App\Support\Money::format($entry->amount) }}</td>
+                                <td>{{ \App\Support\Money::format($entry->balance_after) }}</td>
                                 <td>{{ str_replace('_', ' ', $entry->reason) }}</td>
                                 <td>{{ $entry->actor_type }}{{ $entry->actor_id ? ' #' . $entry->actor_id : '' }}</td>
                                 <td>{{ $entry->meta['reason'] ?? '' }}</td>

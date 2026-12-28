@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Storage;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\Storage;
  *
  * The database stores disk-relative paths ("kyc/abc.jpg"), so nothing in the
  * database changes — only which disk root the file lives under.
+ *
+ * A public file is deleted only once the private one is proven to be the same document.
+ * When they differ, both are kept, the file is reported and the command fails: the public
+ * one is then still exposed, and somebody has to compare the two by hand.
  *
  * Run AFTER deploying the code change, so the old public URLs stop resolving
  * immediately rather than during a window where new uploads are private but old
@@ -30,8 +35,12 @@ class MigratePrivateUploads extends Command
 
     protected $description = 'Move KYC documents and payment receipts from the public disk to the private disk';
 
-    /** Directories that must never be publicly served. */
-    private const SENSITIVE_DIRECTORIES = ['kyc', 'receipts'];
+    /**
+     * Directories that must never be publicly served. The last two are where the CMS put a
+     * receipt replaced on the top-up form and an ID image replaced on the Users form, before
+     * those fields became read-only; neither page has any other upload.
+     */
+    private const SENSITIVE_DIRECTORIES = ['kyc', 'receipts', 'credits-transfer', 'users'];
 
     public function handle(): int
     {
@@ -49,11 +58,17 @@ class MigratePrivateUploads extends Command
                 continue;
             }
 
-            $files = $public->files($directory);
+            $files = $public->allFiles($directory);
             $this->info(sprintf('%s: %d file(s) on the public disk.', $directory, count($files)));
 
             foreach ($files as $path) {
                 if ($private->exists($path)) {
+                    if (!$this->sameFile($public, $private, $path)) {
+                        $failed++;
+                        $this->error("  differs from the private copy, both kept, still public: {$path}");
+                        continue;
+                    }
+
                     // Already migrated on a previous run; remove the public copy so
                     // the file stops being served, but never overwrite the private one.
                     if ($dryRun) {
@@ -76,8 +91,12 @@ class MigratePrivateUploads extends Command
                     // the original in place instead of losing the document.
                     $private->put($path, $public->get($path));
 
-                    if (!$private->exists($path)) {
-                        throw new \RuntimeException('write verification failed');
+                    if (!$this->sameFile($public, $private, $path)) {
+                        // The routes read the private disk first: a partial copy would hide
+                        // the complete one from staff.
+                        $private->delete($path);
+
+                        throw new \RuntimeException('the private copy is incomplete');
                     }
 
                     $public->delete($path);
@@ -103,5 +122,12 @@ class MigratePrivateUploads extends Command
         }
 
         return $failed === 0 ? self::SUCCESS : self::FAILURE;
+    }
+
+    private function sameFile(Filesystem $public, Filesystem $private, string $path): bool
+    {
+        return $private->exists($path)
+            && $public->size($path) === $private->size($path)
+            && hash('sha256', (string) $public->get($path)) === hash('sha256', (string) $private->get($path));
     }
 }

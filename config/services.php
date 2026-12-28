@@ -171,6 +171,8 @@ return [
         'remember_days' => (int) env('TWO_FACTOR_REMEMBER_DAYS', 30),
         'challenge_ttl' => 600,
         'challenge_attempts' => 5,
+        // Seconds a code check waits for another check of the same challenge to finish.
+        'challenge_lock_wait' => 5,
     ],
 
     /*
@@ -302,8 +304,15 @@ return [
     | tokenless wget jobs).
     */
     'auth' => [
+        // Seconds a sign-up code check waits for another check of the same address.
+        'verify_lock_wait' => env('AUTH_VERIFY_LOCK_WAIT', 5),
         // Pre-login mail (sign-up, recovery) across all addresses, per hour.
         'mail_hourly_cap' => env('AUTH_MAIL_HOURLY_CAP', 2000),
+    ],
+
+    // Supplier health lists an order still pending at its supplier after this many hours.
+    'supplier_health' => [
+        'stuck_after_hours' => (int) env('SUPPLIER_STUCK_AFTER_HOURS', 48),
     ],
 
     'cron' => [

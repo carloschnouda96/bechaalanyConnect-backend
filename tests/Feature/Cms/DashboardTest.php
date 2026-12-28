@@ -6,8 +6,11 @@ use App\CreditsTransfer;
 use App\Models\User;
 use App\Order;
 use App\Services\Cms\DashboardMetrics;
+use App\Services\Reports\OrdersReport;
 use Hellotreedigital\Cms\Models\Admin;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Tests\Concerns\CreatesCatalog;
 use Tests\TestCase;
 
@@ -158,5 +161,33 @@ class DashboardTest extends TestCase
         ]);
 
         $this->assertGreaterThanOrEqual(1, app(DashboardMetrics::class)->health()['unplaced_supplier_orders']);
+    }
+
+    /** "Today" was the UTC day, so an order placed after midnight in Beirut counted as yesterday's. */
+    public function test_today_and_this_month_are_beirut_days_like_the_sales_report(): void
+    {
+        $order = Order::create(['users_id' => $this->user()->id, 'product_variation_id' => $this->createVariation(price: 30.00)->id, 'quantity' => 1,
+            'total_price' => 30.00, 'statuses_id' => Order::STATUS_APPROVED, 'credits_applied_status' => Order::STATUS_APPROVED]);
+
+        // [now, ordered at, both in UTC; counts today, counts this month]. Beirut is UTC+2 in winter, UTC+3 in summer.
+        foreach ([
+            'winter, ordered 00:30, seen 01:30' => ['2031-01-31 23:30:00', '2031-01-31 22:30:00', 1, 1],
+            'winter, ordered 00:30, seen the next morning' => ['2031-02-01 08:00:00', '2031-01-31 22:30:00', 1, 1],
+            'winter, ordered 23:30 last month, seen 01:30' => ['2031-01-31 23:30:00', '2031-01-31 21:30:00', 0, 0],
+            'summer, ordered 00:30, seen 02:30' => ['2031-06-30 23:30:00', '2031-06-30 21:30:00', 1, 1],
+            'summer, ordered 23:30 last month, seen 02:30' => ['2031-06-30 23:30:00', '2031-06-30 20:30:00', 0, 0],
+            'summer, ordered yesterday' => ['2031-07-15 08:00:00', '2031-07-14 08:00:00', 0, 1],
+        ] as $case => [$now, $orderedAt, $today, $month]) {
+            Cache::flush();
+            DB::table('orders')->where('id', $order->id)->update(['created_at' => $orderedAt]);
+            $this->travelTo(Carbon::parse($now, 'UTC'));
+
+            $revenue = app(DashboardMetrics::class)->revenue();
+            $beirutDay = now('Asia/Beirut')->format('Y-m-d');
+            $report = new OrdersReport(OrdersReport::criteria(['from' => $beirutDay, 'to' => $beirutDay]));
+
+            $this->assertSame([$today, $month], [$revenue['today']['orders'], $revenue['month']['orders']], $case);
+            $this->assertSame($report->totals()['orders'], $revenue['today']['orders'], $case . ': agrees with the Sales report');
+        }
     }
 }

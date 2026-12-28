@@ -93,7 +93,9 @@ class ResellerWebhookTest extends TestCase
 
     private function supplierVariation(): ProductsVariation
     {
-        $variation = $this->createVariation();
+        // A direct recharge: the stand-in supplier returns no code, and a code product that
+        // completes without one is held for staff instead of being announced.
+        $variation = $this->createVariation(5.00, \App\Product::TYPE_USER_ID);
         $variation->forceFill(['external_source' => 'yassen', 'external_id' => 'svc-' . uniqid()])->save();
 
         return $variation->refresh();

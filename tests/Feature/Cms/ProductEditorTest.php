@@ -269,4 +269,33 @@ class ProductEditorTest extends TestCase
 
         $this->get($this->url('/products/' . $product->id . '/edit'))->assertRedirect();
     }
+
+    /** The variation form refuses a profit above 10000%, so a row saved with one could never be edited again (CMS-003). */
+    public function test_quick_add_refuses_a_profit_the_variation_form_refuses(): void
+    {
+        $product = $this->emptyProduct();
+
+        foreach (['20000', '10001', '-101'] as $value) {
+            $this->actingAs($this->admin(), 'admin')
+                ->post($this->url('/products/' . $product->id . '/variations'), [
+                    'name' => ['en' => 'Too much'], 'cost_price' => '1', 'pricing_mode' => 'percent', 'pricing_value' => $value,
+                ])
+                ->assertSessionHasErrors();
+            $this->assertSame(0, ProductsVariation::where('product_id', $product->id)->count(), $value);
+        }
+    }
+
+    public function test_quick_add_keeps_a_typed_price_fixed_when_its_profit_would_be_out_of_range(): void
+    {
+        $product = $this->emptyProduct();
+
+        $this->actingAs($this->admin(), 'admin')
+            ->post($this->url('/products/' . $product->id . '/variations'), [
+                'name' => ['en' => 'Cheap to buy'], 'cost_price' => '1', 'pricing_mode' => 'price', 'pricing_value' => '201',
+            ])
+            ->assertSessionHasNoErrors();
+
+        $variation = ProductsVariation::where('product_id', $product->id)->firstOrFail();
+        $this->assertSame([201.0, null, true], [(float) $variation->price, $variation->profit_percentage, $variation->manual_price]);
+    }
 }

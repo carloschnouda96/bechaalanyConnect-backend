@@ -114,6 +114,9 @@
         </div>
 
     </form>
+    @if (isset($row))
+        @include('cms::pages/_partials/record-version', ['model' => \App\Product::class, 'id' => $row['id']])
+    @endif
 
     @if (isset($row, $editor))
         @include('cms::pages/products/_variations')

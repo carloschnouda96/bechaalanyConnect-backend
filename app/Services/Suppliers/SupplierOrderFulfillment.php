@@ -29,7 +29,7 @@ use Illuminate\Support\Str;
 class SupplierOrderFulfillment
 {
     /** Longer than the slowest supplier POST (60 s), so a held lock means a live attempt. */
-    private const FULFILL_LOCK_SECONDS = 300;
+    public const FULFILL_LOCK_SECONDS = 300;
 
     public function __construct(private SupplierRegistry $registry)
     {
@@ -64,24 +64,46 @@ class SupplierOrderFulfillment
 
     /**
      * Place the supplier order. Idempotent: a second call for an order that
-     * already has a supplier order id is a no-op.
+     * already has a supplier order id is a no-op. Returns false only when another
+     * worker holds the order's purchase lock, so nothing was decided here.
      */
-    public function fulfill(Order $order): void
+    public function fulfill(Order $order): bool
     {
         // A worker and a Retry click can both get here, and most suppliers have no dedupe key,
         // so the check below has to happen once at a time and against the stored row.
         $lock = Cache::lock('supplier-fulfill:' . $order->id, self::FULFILL_LOCK_SECONDS);
         if (!$lock->get()) {
-            return; // another worker is placing this order right now
+            return false; // another worker is placing this order right now: the caller tries again
         }
 
         try {
-            $stored = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->value('external_order_id');
-            if ($order->external_order_id || $stored) {
-                return; // already placed
+            // The caller's copy can be minutes old (a queued job, a retry click), so every
+            // check is against the stored row.
+            $stored = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)
+                ->first(['id', 'statuses_id', 'external_order_id', 'external_status']);
+            // The supplier refused it and the refund did not go through (this is the queue's next
+            // attempt, or a Retry click). Refused is final: buying it again could deliver an
+            // order whose refund is about to be paid. What is owed is the refund.
+            if ($stored && $stored->external_status === SupplierOrderResult::FAILED) {
+                if ((int) $stored->statuses_id === Order::STATUS_APPROVED) {
+                    $this->retryRefund($order);
+                }
+
+                return true;
+            }
+            if (!$stored || $order->external_order_id || $stored->external_order_id) {
+                return true; // already placed
+            }
+            if ($stored->external_status === SupplierOrderResult::COMPLETED) {
+                return true; // staff recorded the delivery by hand: buying it now would deliver twice
+            }
+            if ((int) $stored->statuses_id !== Order::STATUS_APPROVED) {
+                return true; // rejected (and refunded) since this was queued
             }
 
             $this->place($order);
+
+            return true;
         } finally {
             $lock->release();
         }
@@ -105,28 +127,47 @@ class SupplierOrderFulfillment
             return; // unknown supplier
         }
 
-        // Persist the dedupe uuid + source up front so a retry reuses them.
-        if (!$order->external_order_uuid) {
-            $order->external_order_uuid = (string) Str::uuid();
+        // The supplier's switch is a master switch: off means nothing is bought from it. The
+        // order stays Approved and unsent, which is what Supplier health lists for a retry
+        // (after switching it back on) or a rejection that refunds the customer.
+        if (!$connector->isEnabled()) {
+            if (blank($order->external_source)) {
+                $order->external_source = $source;
+                $order->save();
+            }
+            Log::critical('Supplier is switched off: a paid, approved order was not sent', [
+                'order_id' => $order->id,
+                'source' => $source,
+            ]);
+
+            return;
         }
-        $order->external_source = $source;
 
         $parked = $connector instanceof ParksBeforeWrite;
-        if ($parked) {
-            $order->external_order_id = SupplierOrderResult::PARKED_ID_PREFIX . $order->external_order_uuid;
-            $order->external_status = SupplierOrderResult::PENDING;
+        if (!$this->claimForSending($order, $source, $parked)) {
+            return; // staff settled it since fulfill() checked: nothing was sent
         }
-        $order->save();
 
         try {
             $result = $connector->placeOrder($order, $variation);
         } catch (SupplierApiException $e) {
             // A definite refusal: nothing was bought, so a retry may send it. Anything else
             // leaves the parked id in place, because the request may have gone through.
+            //
+            // One conditional update, never a save of this copy: while the request was open
+            // staff can have marked the order delivered or rejected it. Writing NULL over that
+            // erased the delivery, and the retry then bought the order again or refunded it.
             if ($parked) {
-                $order->external_order_id = null;
-                $order->external_status = null;
-                $order->save();
+                Order::withoutGlobalScope('cms_draft_flag')->withTrashed()
+                    ->whereKey($order->id)
+                    ->where('external_order_id', $order->external_order_id)
+                    ->where('external_status', SupplierOrderResult::PENDING)
+                    ->update(['external_order_id' => null, 'external_status' => null]);
+
+                $current = Order::withoutGlobalScope('cms_draft_flag')->withTrashed()->find($order->id);
+                if ($current) {
+                    $order->setRawAttributes($current->getAttributes(), true);
+                }
             }
 
             Log::error('Supplier placeOrder failed', [
@@ -137,13 +178,288 @@ class SupplierOrderFulfillment
             throw $e;
         }
 
-        $previous = $order->external_status;
-        $order->external_order_id = $result->externalOrderId ?: null;
-        $order->external_status = $result->status;
-        $order->external_response = $result->raw;
-        $order->save();
+        $this->applyStatus($order, $this->storeResult($order, $result, true));
+    }
 
-        $this->applyStatus($order, $previous);
+    /**
+     * Mark the order as being sent, if it still may be. Check and write are one step under the
+     * row lock: written with no condition, this put "pending" over a delivery staff had just
+     * recorded, and an order they had just rejected and refunded was bought.
+     */
+    private function claimForSending(Order $order, string $source, bool $parked): bool
+    {
+        return DB::transaction(function () use ($order, $source, $parked) {
+            $locked = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->lockForUpdate()->first();
+
+            if (!$locked
+                || (int) $locked->statuses_id !== Order::STATUS_APPROVED
+                || filled($locked->external_order_id)
+                || in_array($locked->external_status, [SupplierOrderResult::COMPLETED, SupplierOrderResult::FAILED], true)) {
+                return false;
+            }
+
+            // Persist the dedupe uuid + source up front so a retry reuses them.
+            if (!$locked->external_order_uuid) {
+                $locked->external_order_uuid = (string) Str::uuid();
+            }
+            $locked->external_source = $source;
+            // What "pending at the supplier for days" is counted from (OrdersNeedingStaff).
+            $locked->supplier_sent_at = now();
+
+            if ($parked) {
+                $locked->external_order_id = SupplierOrderResult::PARKED_ID_PREFIX . $locked->external_order_uuid;
+                $locked->external_status = SupplierOrderResult::PENDING;
+            }
+            $locked->save();
+
+            $order->setRawAttributes($locked->getAttributes(), true);
+
+            return true;
+        });
+    }
+
+    /**
+     * For a connector that reads from its supplier before it buys: call this right before the
+     * purchase request. The read can take seconds, in which staff can have rejected the order or
+     * marked it delivered.
+     *
+     * Throws the "nothing was bought" exception, so the parked id is released and the job's next
+     * try looks again. That matters when a rejection was taken back meanwhile.
+     */
+    public static function assertStillToSend(Order $order): void
+    {
+        $stored = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)
+            ->first(['id', 'statuses_id', 'external_order_id', 'external_status']);
+
+        if (!$stored
+            || (int) $stored->statuses_id !== Order::STATUS_APPROVED
+            || $stored->external_status === SupplierOrderResult::COMPLETED
+            || (string) $stored->external_order_id !== (string) $order->external_order_id) {
+            throw new SupplierApiException("Order #{$order->id} was settled while its purchase was being prepared: nothing was sent.");
+        }
+    }
+
+    /**
+     * Write a supplier answer onto the order as it is now, under its row lock, and bring the
+     * caller's copy up to date. Returns the supplier status the row held before, or false when a
+     * poll's answer is about a purchase the order no longer holds, or is only what the poll had
+     * read from the order itself. Nothing was written then.
+     *
+     * The caller read the order before the supplier request. While that request was open staff
+     * can have marked the order delivered, or rejected and refunded it. Saving the caller's copy
+     * put `failed` over a recorded delivery (which then refunded a delivered order), and the
+     * decision that followed read the status from before the request.
+     */
+    private function storeResult(Order $order, SupplierOrderResult $result, bool $placing): string|false|null
+    {
+        // A connector hands the delivered code back by setting it on the caller's copy.
+        $code = $order->isDirty('code') ? $order->getAttributes()['code'] : null;
+
+        // Bycel gives the order's own values back while a purchase is still being sent. Written,
+        // they put "pending" over a refusal the job had stored since, and erased its reason.
+        // Only "pending": Abandon stores "failed" and sends it through here to pay the refund.
+        $nothingNew = !$placing && $code === null
+            && $result->status === SupplierOrderResult::PENDING
+            && $order->getOriginal('external_status') === SupplierOrderResult::PENDING
+            && $result->raw === (array) $order->getOriginal('external_response');
+
+        $flagged = null;
+        $secondCode = false;
+        $byHand = false;
+
+        $previous = DB::transaction(function () use ($order, $result, $placing, $code, $nothingNew, &$flagged, &$secondCode, &$byHand) {
+            $locked = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->lockForUpdate()->first();
+            if (!$locked) {
+                return $order->getOriginal('external_status');
+            }
+
+            if ($nothingNew || (!$placing && self::isAnotherPurchase($order, $locked))) {
+                $order->setRawAttributes($locked->getAttributes(), true);
+
+                return false;
+            }
+
+            $previous = $locked->external_status;
+            $byHand = !empty(((array) $locked->external_response)[SupplierOrderResult::BY_HAND]);
+
+            if ($previous === SupplierOrderResult::COMPLETED && $result->status !== SupplierOrderResult::COMPLETED) {
+                // Delivered stays delivered: staff recorded it, or an earlier answer did. Going
+                // back would lift the guard that refuses to refund what the customer received.
+                if ($result->status === SupplierOrderResult::FAILED) {
+                    Log::critical('Supplier reports a failure for an order already recorded as delivered: nothing was refunded, check it with the supplier', [
+                        'order_id' => $locked->id,
+                        'source' => $locked->external_source,
+                        'external_order_id' => $locked->external_order_id,
+                    ]);
+                }
+                if ($placing && $result->externalOrderId) {
+                    $locked->external_order_id = $result->externalOrderId;
+                    $locked->save();
+                }
+            } else {
+                $status = $result->status ?: $locked->external_status;
+                $raw = $result->raw + ($byHand ? [SupplierOrderResult::BY_HAND => true] : []);
+
+                // A code product is delivered when the customer can read the code. "Completed"
+                // with nothing to hand over is held for a person instead of being announced.
+                // Not when the row is already delivered: staff may have handed the code over
+                // by phone, and the poll must not reopen what they closed.
+                if ($status === SupplierOrderResult::COMPLETED
+                    && $previous !== SupplierOrderResult::COMPLETED
+                    && blank($code ?? $locked->getRawOriginal('code'))
+                    && $this->sellsCodes($locked)) {
+                    $status = SupplierOrderResult::PENDING;
+                    $raw = [SupplierOrderResult::NEEDS_REVIEW => 'completed_without_code'] + $raw;
+                }
+
+                if ($status === SupplierOrderResult::PENDING
+                    && !empty($raw[SupplierOrderResult::NEEDS_REVIEW])
+                    && empty(((array) $locked->external_response)[SupplierOrderResult::NEEDS_REVIEW])) {
+                    $flagged = (string) $raw[SupplierOrderResult::NEEDS_REVIEW];
+                }
+
+                // Already delivered with a code: that is the one the customer was given. Staff can
+                // have typed it while this answer was on its way.
+                $stored = $locked->getRawOriginal('code');
+                $keepsCode = $code !== null && $previous === SupplierOrderResult::COMPLETED && filled($stored);
+                if ($keepsCode && !self::holdsCodes((string) $stored, $code)) {
+                    $raw = [SupplierOrderResult::UNUSED_CODE => $code] + $raw;
+                    $secondCode = true;
+                }
+
+                if ($placing) {
+                    $locked->external_order_id = $result->externalOrderId ?: null;
+                }
+                $locked->external_status = $status;
+                $locked->external_response = $raw;
+                if ($code !== null && !$keepsCode) {
+                    $locked->code = $code;
+                }
+                $locked->save();
+            }
+
+            $order->setRawAttributes($locked->getAttributes(), true);
+
+            return $previous;
+        });
+
+        // Past the last check a purchase cannot be stopped, and the order stays delivered, so
+        // without this nobody learns that the item was also bought.
+        if ($placing && !$secondCode && $byHand
+            && $previous === SupplierOrderResult::COMPLETED
+            && $result->status !== SupplierOrderResult::FAILED) {
+            Log::critical('A purchase was sent for an order already recorded as delivered: the shop may have paid for it twice, check it with the supplier', [
+                'order_id' => $order->id,
+                'source' => $order->external_source,
+                'external_order_id' => $order->external_order_id,
+            ]);
+        }
+
+        // Once, when the flag first appears. The order is on the Supplier health list from now.
+        if ($flagged !== null) {
+            Log::critical('Supplier order needs a person: it is listed on Supplier health', [
+                'order_id' => $order->id,
+                'source' => $order->external_source,
+                'reason' => $flagged,
+            ]);
+        }
+
+        if ($secondCode) {
+            Log::critical('Supplier delivered a second code for an order that already had one: the customer keeps the first, and the shop paid for both', [
+                'order_id' => $order->id,
+                'source' => $order->external_source,
+                'external_order_id' => $order->external_order_id,
+                'kept_in' => 'orders.external_response.' . SupplierOrderResult::UNUSED_CODE,
+            ]);
+        }
+
+        return $previous;
+    }
+
+    /**
+     * Whether the order moved on since a poll read it: its purchase was refused and the order
+     * released for another try, or that try is already on its way. A retry can reuse the same
+     * supplier id (Bycel does), so the send time counts too. Acting on the old answer refunded
+     * an order the job was about to buy, or was buying.
+     */
+    private static function isAnotherPurchase(Order $polled, Order $locked): bool
+    {
+        if (blank($locked->external_order_id) && blank($locked->external_status)) {
+            return true;
+        }
+
+        $sentAt = fn (Order $o) => $o->supplier_sent_at ? \Illuminate\Support\Carbon::parse($o->supplier_sent_at)->getTimestamp() : null;
+
+        return (string) $polled->external_order_id !== (string) $locked->external_order_id
+            || $sentAt($polled) !== $sentAt($locked);
+    }
+
+    /** The text of a stored code, so the same code in other markup is not taken for a second one. */
+    private static function codeText(string $html): string
+    {
+        $text = html_entity_decode(strip_tags(str_ireplace('</li>', ' </li>', $html)));
+
+        return trim((string) preg_replace('/\s+/u', ' ', $text));
+    }
+
+    /**
+     * Whether a stored code already shows every code of another one, whatever is written around
+     * it and however it is grouped: staff type "9917 9836 6967" for 991798366967. Whole groups
+     * only, so a longer code that contains this one stays another code.
+     */
+    private static function holdsCodes(string $stored, string $codeHtml): bool
+    {
+        if (self::codeText($stored) === self::codeText($codeHtml)) {
+            return true;
+        }
+
+        $groups = fn (string $html) => preg_split('/[^\p{L}\p{N}]+/u', self::codeText($html), -1, PREG_SPLIT_NO_EMPTY);
+
+        preg_match_all('~<li>(.*?)</li>~s', $codeHtml, $items);
+        $missing = array_flip(array_map(fn ($item) => implode('', $groups($item)), $items[1]));
+        if ($missing === [] || isset($missing[''])) {
+            return false;
+        }
+        $longest = max(array_map('strlen', array_map('strval', array_keys($missing))));
+
+        foreach (explode('</li>', $stored) as $line) {
+            $words = $groups($line);
+            for ($from = 0; $from < count($words); $from++) {
+                $run = '';
+                for ($i = $from; $i < count($words) && strlen($run) < $longest; $i++) {
+                    $run .= $words[$i];
+                    unset($missing[$run]);
+                }
+            }
+        }
+
+        return $missing === [];
+    }
+
+    /** Whether the order is for a product whose delivery is a code the customer reads. */
+    private function sellsCodes(Order $order): bool
+    {
+        $productId = ProductsVariation::withoutGlobalScope('cms_draft_flag')
+            ->whereKey($order->product_variation_id)->value('product_id');
+
+        return $productId !== null
+            && (int) \App\Product::withoutGlobalScope('cms_draft_flag')->whereKey($productId)->value('product_type_id') === \App\Product::TYPE_CODE;
+    }
+
+    /**
+     * Whether a variation belongs to a supplier whose switch is off. Checkout refuses these
+     * before the debit: the order could not be sent, so the money would only be held.
+     */
+    public static function supplierIsOff(ProductsVariation $variation): bool
+    {
+        $source = $variation->supplierSource();
+        if (!$source || (blank($variation->external_id) && blank(optional($variation->product)->external_id))) {
+            return false;
+        }
+
+        $connector = app(SupplierRegistry::class)->get($source);
+
+        return $connector !== null && !$connector->isEnabled();
     }
 
     /** Poll the supplier for the current status of an already-placed order. */
@@ -158,14 +474,11 @@ class SupplierOrderFulfillment
         }
 
         $result = $connector->checkOrder($order);
-        $previous = $order->external_status;
-        // Delivered stays delivered. Back to pending would remove the guard that refuses
-        // rejecting (and refunding) an order the customer already received.
-        if (!($previous === SupplierOrderResult::COMPLETED && $result->status === SupplierOrderResult::PENDING)) {
-            $order->external_status = $result->status ?: $order->external_status;
+
+        $previous = $this->storeResult($order, $result, false);
+        if ($previous === false) {
+            return;
         }
-        $order->external_response = $result->raw;
-        $order->save();
 
         $this->applyStatus($order, $previous);
     }
@@ -180,7 +493,18 @@ class SupplierOrderFulfillment
     {
         if ($order->external_status === SupplierOrderResult::FAILED
             && (int) $order->statuses_id !== Order::STATUS_REJECTED) {
-            $this->refund($order);
+            try {
+                $this->refund($order);
+            } catch (\Throwable $e) {
+                // The refusal is already saved, so no poll looks at this order again.
+                // orders:retry-refunds does.
+                Log::critical('Supplier refund failed: the customer is still charged, it will be tried again', [
+                    'order_id' => $order->id,
+                    'source' => $order->external_source,
+                    'error' => $e->getMessage(),
+                ]);
+                throw $e;
+            }
 
             return;
         }
@@ -209,7 +533,8 @@ class SupplierOrderFulfillment
     /**
      * Record that the supplier delivered, outside the normal poll: a staff member
      * confirmed it by hand (Supplier health) or a Bycel purchase was assigned to the
-     * order. Optionally stores the delivered code and supplier id.
+     * order. Optionally stores the delivered code and supplier id. With no supplier id it is a
+     * delivery by hand (SupplierOrderResult::BY_HAND).
      *
      * No status precondition, so a Bycel PIN can still be recorded on an order that was
      * rejected meanwhile (staff reconcile it and re-approve). Returns the external status
@@ -231,6 +556,8 @@ class SupplierOrderFulfillment
             }
             if ($externalOrderId !== null) {
                 $locked->external_order_id = $externalOrderId;
+            } else {
+                $locked->external_response = [SupplierOrderResult::BY_HAND => true] + (array) $locked->external_response;
             }
             $locked->external_status = SupplierOrderResult::COMPLETED;
             $locked->save();
@@ -238,6 +565,40 @@ class SupplierOrderFulfillment
             $order->setRawAttributes($locked->getAttributes(), true);
 
             return $previous;
+        });
+    }
+
+    /**
+     * Put a delivered code on an order that is already recorded as delivered: staff closed it
+     * without one, and the purchase they had given up on turned out to have gone through.
+     *
+     * Returns 'stored', 'same' when the order already has this code, 'kept' when it has another
+     * one (the customer was given that, so the new one is only kept for staff), or null when the
+     * order is not recorded as delivered. The customer is not told again.
+     */
+    public function addCodeToDelivered(Order $order, string $codeHtml, string $externalOrderId): ?string
+    {
+        return DB::transaction(function () use ($order, $codeHtml, $externalOrderId) {
+            $locked = Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->lockForUpdate()->first();
+
+            if (!$locked || $locked->external_status !== SupplierOrderResult::COMPLETED) {
+                return null;
+            }
+
+            $stored = $locked->getRawOriginal('code');
+            if (filled($stored) && self::holdsCodes((string) $stored, $codeHtml)) {
+                return 'same';
+            }
+
+            if (filled($stored)) {
+                $locked->external_response = [SupplierOrderResult::UNUSED_CODE => $codeHtml] + (array) $locked->external_response;
+            } else {
+                $locked->code = $codeHtml;
+                $locked->external_order_id = $externalOrderId;
+            }
+            $locked->save();
+
+            return filled($stored) ? 'kept' : 'stored';
         });
     }
 
@@ -271,12 +632,61 @@ class SupplierOrderFulfillment
         return true;
     }
 
-    private function refund(Order $order): void
+    /**
+     * Pay a refund that failed when the supplier refused the order. Safe to repeat: refund()
+     * decides on the locked row and its ledger key allows one refund per occurrence.
+     *
+     * Returns whether the order is Rejected (so settled) afterwards. False means it was left for
+     * staff, see heldForStaff().
+     */
+    public function retryRefund(Order $order): bool
+    {
+        $this->refund($order, true);
+
+        return (int) Order::withoutGlobalScope('cms_draft_flag')->whereKey($order->id)->value('statuses_id') === Order::STATUS_REJECTED;
+    }
+
+    /**
+     * Whether staff may already have given this order's money back on the balance page, which
+     * leaves no trace on the order. An automatic refund would then pay twice, so a person decides.
+     *
+     * Orders sent before `supplier_sent_at` existed can have been failing unnoticed for months.
+     */
+    public static function heldForStaff(Order $order): bool
+    {
+        if (!$order->supplier_sent_at) {
+            return true;
+        }
+
+        return CreditLedgerEntry::where('user_id', $order->users_id)
+            ->whereIn('reason', [CreditLedgerEntry::REASON_ADMIN_ADJUSTMENT, CreditLedgerEntry::REASON_CORRECTION])
+            ->where('amount', '>', 0)
+            ->where('created_at', '>=', $order->supplier_sent_at)
+            ->exists();
+    }
+
+    private function refund(Order $order, bool $retry = false): void
     {
         try {
-            $refunded = DB::transaction(function () use ($order) {
+            $refunded = DB::transaction(function () use ($order, $retry) {
             $locked = Order::withoutGlobalScope('cms_draft_flag')->where('id', $order->id)->lockForUpdate()->first();
             if (!$locked || (int) $locked->statuses_id === Order::STATUS_REJECTED) {
+                return null;
+            }
+
+            // Decided on the locked row, never on the caller's copy: a delivery recorded since
+            // (staff, or a Bycel claim) wins, because the customer has the goods.
+            if ($locked->external_status === SupplierOrderResult::COMPLETED) {
+                Log::critical('Supplier refund stopped: the order is already recorded as delivered', [
+                    'order_id' => $locked->id,
+                    'source' => $locked->external_source,
+                ]);
+
+                return null;
+            }
+
+            // A retry works from a list read earlier; only a refusal that still stands is owed one.
+            if ($retry && $locked->external_status !== SupplierOrderResult::FAILED) {
                 return null;
             }
 
@@ -286,6 +696,12 @@ class SupplierOrderFulfillment
             $alreadyRefunded = (int) $locked->credits_applied_status === Order::STATUS_REJECTED;
 
             $user = $alreadyRefunded ? null : User::withTrashed()->where('id', $locked->users_id)->lockForUpdate()->first();
+
+            // Under the customer's row lock, which a balance adjustment also takes.
+            if ($retry && !$alreadyRefunded && self::heldForStaff($locked)) {
+                return null;
+            }
+
             if ($user) {
                 // Through the ledger rather than `$user->credits_balance += …`:
                 // that was float arithmetic with no audit record, so a supplier

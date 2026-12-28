@@ -61,6 +61,19 @@ class LockedCmsActionsTest extends TestCase
         $this->actingAs($admin, 'admin')->delete($this->url('product-type/2'))->assertForbidden();
     }
 
+    /** The code reads these by id: 3 is what lets a customer buy. */
+    public function test_a_verification_status_cannot_be_created_or_deleted(): void
+    {
+        $before = DB::table('verification_statuses')->count();
+
+        $this->actingAs($this->superAdmin(), 'admin')->get($this->url('verification-statuses/create'))->assertForbidden();
+        $this->actingAs($this->superAdmin(), 'admin')->post($this->url('verification-statuses'), ['title' => 'Extra'])->assertForbidden();
+        $this->actingAs($this->superAdmin(), 'admin')->delete($this->url('verification-statuses/4'))->assertForbidden();
+        $this->actingAs($this->superAdmin(), 'admin')->get($this->url('verification-statuses/3/edit'))->assertOk();
+
+        $this->assertSame($before, DB::table('verification_statuses')->count());
+    }
+
     public function test_a_status_can_still_be_opened_for_renaming(): void
     {
         $this->actingAs($this->superAdmin(), 'admin')

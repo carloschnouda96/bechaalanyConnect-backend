@@ -42,6 +42,19 @@ class FixedSetting extends Model  implements TranslatableContract
         'default_profit_percentage',
         'lbp_per_usd',
         'usharez_lbp_per_usd',
+        // Entered for the staff-only sales report. The settings row is returned to anyone by
+        // GET /{locale}/general and the storefront draws none of these. To publish the
+        // company details on purpose, remove them from this list.
+        'report_lbp_per_usd',
+        'company_legal_name',
+        'company_legal_name_ar',
+        'company_address',
+        'company_address_ar',
+        'company_mof_number',
+        'company_vat_number',
+        'company_commercial_register',
+        'company_phone',
+        'company_email',
     ];
 
     // Below the marker so a hellotree CMS page-schema save cannot rewrite it away.

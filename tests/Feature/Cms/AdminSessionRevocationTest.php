@@ -80,6 +80,7 @@ class AdminSessionRevocationTest extends TestCase
             'name' => 'Session Admin',
             'password' => 'Changed-Passw0rd',
             'password_confirmation' => 'Changed-Passw0rd',
+            'current_password' => 'secret-Password1',
         ])->assertOk();
 
         $this->assertTrue(Hash::check('Changed-Passw0rd', $admin->fresh()->password));

@@ -6,18 +6,20 @@ use App\CreditLedgerEntry;
 use App\CreditsTransfer;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\NotificationController;
+use App\Jobs\SendDecisionMailJob;
 use App\Models\User;
+use App\Services\Credits\BalanceLimitException;
 use App\Services\Credits\CreditLedger;
 use App\Services\Credits\DuplicateLedgerEntryException;
 use App\Services\Credits\InsufficientCreditsException;
 use App\Services\Credits\StatusChangeOutcome;
 use App\Services\Credits\StatusChangeRefusedException;
 use App\Support\CmsDraftFlag;
+use App\Support\CmsRecordVersion;
 use Hellotreedigital\Cms\Controllers\CmsPageController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -90,8 +92,25 @@ class CreditsController extends Controller
         // The vendor's draft flag skips its validation and nulls any field left out.
         CmsDraftFlag::strip($request);
 
+        $before = null;
+
         // Held through the vendor save, so a settled row cannot change under this check.
-        $redirect = DB::transaction(function () use ($request, $id) {
+        $redirect = DB::transaction(function () use ($request, $id, &$before) {
+            // A form opened before a colleague decided would write the old status back and
+            // reverse their decision.
+            $current = CreditsTransfer::withoutGlobalScope('cms_draft_flag')->whereKey($id)->lockForUpdate()->first();
+            if ($current && CmsRecordVersion::isStale($request->input(CmsRecordVersion::FIELD), $current)) {
+                throw ValidationException::withMessages([CmsRecordVersion::FIELD => [CmsRecordVersion::MESSAGE]]);
+            }
+
+            $before = $current ? (int) $current->statuses_id : null;
+
+            // The customer list on the form leaves out deleted accounts, so the form of such
+            // a top-up posts no owner and could not be saved at all, not even to reject it.
+            if ($current && !$request->filled('users_id')) {
+                $request->merge(['users_id' => $current->users_id]);
+            }
+
             $this->protectSettledTransfer($request, (int) $id);
 
             return $this->cmsPageController->update($request, $id, 'credits-transfer', 'App\CreditsTransfer', self::class);
@@ -102,9 +121,19 @@ class CreditsController extends Controller
         } catch (InsufficientCreditsException|StatusChangeRefusedException $e) {
             CreditsTransfer::withoutGlobalScope('cms_draft_flag')
                 ->where('id', $id)
-                ->update(['statuses_id' => $e->revertTo]);
+                // Back to what the ledger reflects now, not to a value read before the refusal:
+                // a colleague's decision can have settled in between.
+                ->update(['statuses_id' => DB::raw('COALESCE(credits_applied_status, ' . (int) $e->revertTo . ')')]);
 
             throw ValidationException::withMessages(['statuses_id' => [$e->getMessage()]]);
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            // Anything else. The status was already saved, so left alone the top-up would
+            // read Approved with nothing credited.
+            $this->undoFailedStatus((int) $id, $before, $e);
+
+            throw ValidationException::withMessages(['statuses_id' => [self::UNEXPECTED]]);
         }
 
         // Notification and email happen only when the money actually moved, and only
@@ -116,6 +145,18 @@ class CreditsController extends Controller
         }
 
         return $redirect;
+    }
+
+    private const UNEXPECTED = 'The status could not be changed because of an unexpected error. Nothing was credited or taken back. Try again, and report it if it happens again.';
+
+    /** Put the status back to what the ledger reflects after an error nobody planned for. */
+    private function undoFailedStatus(int $id, ?int $before, \Throwable $e): void
+    {
+        Log::error('Top-up status change failed; status put back', ['transfer_id' => $id, 'exception' => $e]);
+
+        CreditsTransfer::withoutGlobalScope('cms_draft_flag')
+            ->where('id', $id)
+            ->update(['statuses_id' => DB::raw('COALESCE(credits_applied_status, ' . (int) ($before ?? CreditsTransfer::STATUS_PENDING) . ')')]);
     }
 
     /**
@@ -196,6 +237,7 @@ class CreditsController extends Controller
                 continue;
             }
 
+            $before = (int) $transfer->statuses_id;
             $transfer->statuses_id = $status;
             $transfer->saveQuietly();
 
@@ -210,9 +252,17 @@ class CreditsController extends Controller
             } catch (InsufficientCreditsException|StatusChangeRefusedException $e) {
                 CreditsTransfer::withoutGlobalScope('cms_draft_flag')
                     ->where('id', $id)
-                    ->update(['statuses_id' => $e->revertTo]);
+                    // Back to what the ledger reflects now, not to a value read before the refusal:
+                // a colleague's decision can have settled in between.
+                ->update(['statuses_id' => DB::raw('COALESCE(credits_applied_status, ' . (int) $e->revertTo . ')')]);
 
                 $failures[] = "#{$id}: " . $e->getMessage();
+            } catch (\Throwable $e) {
+                // One row that cannot be settled must not stop the run half way, with the
+                // rows before it credited and their customers told nothing.
+                $this->undoFailedStatus((int) $id, $before, $e);
+
+                $failures[] = "#{$id}: " . self::UNEXPECTED;
             }
         }
 
@@ -315,6 +365,10 @@ class CreditsController extends Controller
                     );
                 }
 
+                if (CreditLedger::exceedsLimit($user, $delta)) {
+                    throw new StatusChangeRefusedException($applied, (new BalanceLimitException())->getMessage());
+                }
+
                 if ($delta !== 0.0) {
                     CreditLedger::record(
                         $user,
@@ -396,43 +450,26 @@ class CreditsController extends Controller
                     $outcome->to,
                     $outcome->from,
                     $transfer->amount,
-                    $transfer->rejected_reason
+                    // The column keeps an earlier rejection's reason after the top-up is approved.
+                    $outcome->to === CreditsTransfer::STATUS_REJECTED ? $transfer->rejected_reason : null
                 );
             } catch (\Throwable $e) {
                 Log::error('Credit status notification failed', ['transfer_id' => $transferId, 'exception' => $e]);
             }
         }
 
-        $user = User::find($transfer->users_id);
-
-        if (!$user || blank($user->email)) {
-            return;
-        }
-
         // Approval mails only when the money actually moved. Rejection mails on the
         // transition itself: a rejected top-up moves nothing (the credits were never
         // added), and until now it produced no email at all — the customer was left
         // with a request that had silently stopped existing.
-        if ($outcome->to === CreditsTransfer::STATUS_APPROVED && $outcome->moneyMoved()) {
-            $view = 'emails.credits_approved';
-            $subjectKey = 'emails.subjects.credits_approved';
-        } elseif ($outcome->to === CreditsTransfer::STATUS_REJECTED) {
-            $view = 'emails.credits_rejected';
-            $subjectKey = 'emails.subjects.credits_rejected';
-        } else {
+        $approved = $outcome->to === CreditsTransfer::STATUS_APPROVED && $outcome->moneyMoved();
+
+        if (!$approved && $outcome->to !== CreditsTransfer::STATUS_REJECTED) {
             return;
         }
 
         try {
-            Mail::send($view, [
-                'user' => $user,
-                'amount' => $transfer->amount,
-                'reason' => $transfer->rejected_reason,
-            ], function ($message) use ($user, $subjectKey) {
-                $message->to($user->email);
-                // Was a hardcoded English string; the rest of the app's mail is localised.
-                $message->subject(__($subjectKey));
-            });
+            SendDecisionMailJob::dispatch(SendDecisionMailJob::TOP_UP, $transferId, (int) $outcome->to);
         } catch (\Throwable $e) {
             Log::error('Credits status email failed', ['transfer_id' => $transferId, 'exception' => $e]);
         }

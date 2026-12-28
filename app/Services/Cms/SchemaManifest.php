@@ -26,7 +26,7 @@ class SchemaManifest
 {
     /**
      * @return array<string, array{
-     *     columns?: array<string, array{type: string, null?: bool, default?: string|null}>,
+     *     columns?: array<string, array{type: string, null?: bool, default?: string|null, collation?: string}>,
      *     indexes?: array<string, array{columns: array<int,string>, unique?: bool}>,
      * }>
      */
@@ -124,10 +124,15 @@ class SchemaManifest
                     // Task 07 cost snapshot. Registered as `double`, which the vendor round-trips
                     // without narrowing; the real width is restored here.
                     'cost_total' => ['type' => 'decimal(16,6)', 'null' => true],
+                    // Compared exactly: "SHOP-a1" and "SHOP-A1" are two orders. The CMS
+                    // rebuilds the column with the table's case-insensitive collation.
+                    'client_order_id' => ['type' => 'varchar(191)', 'null' => true, 'collation' => 'utf8mb4_bin'],
                 ],
                 'indexes' => [
                     // Period scans for the sales report (the (users_id, created_at) index cannot serve an all-customer range).
                     'orders_created_at_index' => ['columns' => ['created_at'], 'unique' => false],
+                    // The status poll (every 5 minutes, per supplier) and the Supplier health counts.
+                    'orders_external_source_status_index' => ['columns' => ['external_source', 'external_status'], 'unique' => false],
                     // The fulfillment re-entry guard. Losing this unique constraint
                     // would allow a retried job to place a duplicate supplier order.
                     'orders_external_order_uuid_unique' => ['columns' => ['external_order_uuid'], 'unique' => true],

@@ -68,9 +68,8 @@ class UmanageClient
             return $this->storeId;
         }
 
-        $pinned = config('services.umanage.store_id');
-        if (is_numeric($pinned) && (int) $pinned > 0) {
-            return $this->storeId = (int) $pinned;
+        if ($this->pinnedStore() !== null) {
+            return $this->storeId = $this->pinnedStore();
         }
 
         $stores = $this->stores()['stores'] ?? [];
@@ -93,6 +92,19 @@ class UmanageClient
         }
 
         return $this->storeId = (int) $id;
+    }
+
+    /** Whether storeId() can answer without asking U-Manage. */
+    public function knowsStore(): bool
+    {
+        return $this->storeId !== null || $this->pinnedStore() !== null;
+    }
+
+    private function pinnedStore(): ?int
+    {
+        $pinned = config('services.umanage.store_id');
+
+        return is_numeric($pinned) && (int) $pinned > 0 ? (int) $pinned : null;
     }
 
     // ------------------------------------------------------------------- bundles

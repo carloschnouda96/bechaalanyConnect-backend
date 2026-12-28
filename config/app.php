@@ -87,6 +87,13 @@ return [
     'locale' => 'en',
 
     /*
+    | The site's own language, for mail and stored text that must not follow the request.
+    | Not `locale`: App::setLocale() overwrites that key, so inside an Arabic request it
+    | reads "ar".
+    */
+    'default_locale' => 'en',
+
+    /*
     |--------------------------------------------------------------------------
     | Application Fallback Locale
     |--------------------------------------------------------------------------

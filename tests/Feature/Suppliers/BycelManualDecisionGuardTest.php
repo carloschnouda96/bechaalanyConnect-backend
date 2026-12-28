@@ -118,6 +118,77 @@ class BycelManualDecisionGuardTest extends TestCase
         $this->assertNull($order->refresh()->code);
     }
 
+    /** Staff marked the order delivered while Bycel was selling the voucher, then assign its row. */
+    private function assign(?string $storedCode = null): array
+    {
+        [$user, $order, $purchase] = $this->purchase(BycelPurchase::STATE_AMBIGUOUS);
+        $purchase->forceFill(['report_row' => ['candidates' => [['MerchantPurchaseId' => 888]]]])->save();
+        $order->forceFill(['external_status' => 'completed', 'code' => $storedCode])->save();
+        config(['services.bycel.base_url' => 'https://bycel.test', 'services.bycel.key' => 'k']);
+        \Illuminate\Support\Facades\Http::fake(['*' => \Illuminate\Support\Facades\Http::response([
+            ['MerchantPurchaseId' => 888, 'PinCode' => 'PIN-888', 'Serial' => 'S1'],
+        ], 200)]);
+        \Illuminate\Support\Facades\Mail::fake();
+
+        $this->actingAs($this->superAdmin(), 'admin')
+            ->put('/admin/supplier-health/bycel/' . $purchase->id . '/claim/888')
+            ->assertRedirect();
+
+        return [$order->refresh(), (string) session('success'), $user];
+    }
+
+    public function test_an_assigned_code_is_stored_on_an_order_marked_delivered_without_one(): void
+    {
+        [$order, $message, $user] = $this->assign();
+
+        $this->assertStringContainsString('<li>PIN-888</li>', (string) $order->code);
+        $this->assertSame('voucher:888', $order->external_order_id);
+        $this->assertStringContainsString('already marked delivered', $message);
+        $this->assertSame(0, \Illuminate\Support\Facades\DB::table('order_customer_notifications')->where('order_id', $order->id)->count());
+    }
+
+    public function test_an_assigned_code_does_not_replace_the_one_the_customer_has(): void
+    {
+        [$order, $message] = $this->assign('<ul><li>STAFF-1</li></ul>');
+
+        $this->assertSame('<ul><li>STAFF-1</li></ul>', $order->code);
+        $this->assertStringContainsString('PIN-888', (string) $order->external_response['unused_code']);
+        $this->assertStringContainsString('PIN-888', $message, 'staff are the only ones who can still use it');
+        $this->assertStringContainsString('not given to the customer', $message);
+    }
+
+    public function test_assigning_the_code_staff_already_typed_changes_nothing(): void
+    {
+        [$order, $message] = $this->assign('<ul><li>PIN-888</li></ul>');
+
+        $this->assertSame('<ul><li>PIN-888</li></ul>', $order->code);
+        $this->assertArrayNotHasKey('unused_code', (array) $order->external_response);
+        $this->assertStringNotContainsString('not given', $message);
+    }
+
+    /** The hour counts from the request that may still be running, not from the first try. */
+    public function test_a_second_try_sent_just_now_cannot_be_abandoned(): void
+    {
+        [$user, $order, $purchase] = $this->purchase(BycelPurchase::STATE_SENT);
+        \Illuminate\Support\Facades\DB::table('bycel_purchases')->where('id', $purchase->id)
+            ->update(['created_at' => now()->subHours(2), 'request_at' => now()]);
+        $admin = $this->superAdmin();
+
+        $this->actingAs($admin, 'admin')->get('/admin/supplier-health')->assertOk()
+            ->assertDontSee('/supplier-health/bycel/' . $purchase->id . '/abandon');
+        $this->actingAs($admin, 'admin')->put('/admin/supplier-health/bycel/' . $purchase->id . '/abandon');
+        $this->assertSame(BycelPurchase::STATE_SENT, $purchase->refresh()->state);
+        $this->assertEquals(0, (float) $user->refresh()->credits_balance);
+
+        \Illuminate\Support\Facades\DB::table('bycel_purchases')->where('id', $purchase->id)->update(['request_at' => now()->subMinutes(61)]);
+        $this->actingAs($admin, 'admin')->get('/admin/supplier-health')
+            ->assertSee('/supplier-health/bycel/' . $purchase->id . '/abandon')
+            ->assertSee(now()->subMinutes(61)->format('Y-m-d H:i'));
+        $this->actingAs($admin, 'admin')->put('/admin/supplier-health/bycel/' . $purchase->id . '/abandon');
+        $this->assertSame(BycelPurchase::STATE_ABANDONED, $purchase->refresh()->state);
+        $this->assertEquals(25, (float) $user->refresh()->credits_balance);
+    }
+
     /** A proven gate rejection bought nothing, so the job retry re-opens the same row. */
     public function test_a_failed_intent_can_be_reopened_for_a_retry(): void
     {
@@ -136,5 +207,28 @@ class BycelManualDecisionGuardTest extends TestCase
         $this->assertSame($purchase->id, $reopened->id);
         $this->assertSame(BycelPurchase::STATE_SENT, $reopened->state);
         $this->assertEquals(200, $reopened->watermark_id);
+    }
+
+    public static function typedCodes(): array
+    {
+        return [
+            'spaces' => ['<ul><li>PIN 888</li></ul>', true],
+            'other dashes and a word' => ['<ul><li>Code: P-I-N 8 8 8</li></ul>', true],
+            'on the second line' => ['<ul><li>Alfa $5</li><li>PIN 888</li></ul>', true],
+            'a longer code' => ['<ul><li>PIN-8881</li></ul>', false],
+            'only half of it' => ['<ul><li>888</li></ul>', false],
+            'two codes that read like it together' => ['<ul><li>PIN</li><li>888</li></ul>', false],
+        ];
+    }
+
+    /** Staff type a code in groups. Called "another code", it could be given to somebody else. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('typedCodes')]
+    public function test_the_same_code_in_other_groups_is_recognised(string $stored, bool $same): void
+    {
+        [$order, $message] = $this->assign($stored);
+
+        $this->assertSame($stored, $order->code);
+        $this->assertSame($same, !array_key_exists('unused_code', (array) $order->external_response));
+        $this->assertStringContainsString($same ? 'already had this code' : 'not given to the customer', $message);
     }
 }

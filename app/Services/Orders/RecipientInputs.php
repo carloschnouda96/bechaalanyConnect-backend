@@ -231,6 +231,11 @@ final class RecipientInputs
                 return AmountPricing::format($cents);
 
             default: // USER_ID, LINK, TEXT
+                // The number typed on an Arabic or Persian keyboard is the one the supplier must
+                // get. Not for links and free text, where the characters are part of the answer.
+                if ($spec->kind === InputKind::USER_ID) {
+                    $value = PhoneNumber::foldDigits($value);
+                }
                 if (mb_strlen($value) > 255 || preg_match('/[\x00-\x1F\x7F]/', $value)) {
                     throw self::invalid($spec);
                 }

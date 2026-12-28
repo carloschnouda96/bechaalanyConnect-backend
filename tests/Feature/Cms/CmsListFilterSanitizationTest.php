@@ -99,6 +99,23 @@ class CmsListFilterSanitizationTest extends TestCase
         $this->assertSame('email', $request->query('sort_by'));
     }
 
+    /** The names live in the translation tables, so the vendor's ORDER BY asks for a column that is not there. */
+    public function test_sorting_by_a_linked_name_that_is_translated_is_dropped_and_not_offered(): void
+    {
+        foreach (['products' => 'subcategory_id', 'products-variations' => 'product_id', 'orders' => 'product_variation_id', 'users' => 'user_types_id', 'supplier-categories' => 'category_id'] as $page => $column) {
+            $this->assertNull($this->filter('/admin/' . $page, ['sort_by' => $column, 'sort_by_direction' => 'asc'])->query('sort_by'), $page);
+        }
+        $this->assertSame('users_id', $this->filter('/admin/orders', ['sort_by' => 'users_id', 'sort_by_direction' => 'asc'])->query('sort_by'));
+
+        $admin = new \Hellotreedigital\Cms\Models\Admin();
+        $admin->forceFill(['name' => 'S', 'email' => 's_' . uniqid() . '@example.test', 'password' => bcrypt('secret-Password1')])->save();
+        foreach (['products' => 'subcategory_id', 'orders' => 'product_variation_id', 'users' => 'user_types_id', 'supplier-categories' => 'category_id'] as $page => $column) {
+            $html = $this->actingAs($admin->refresh(), 'admin')->get('/admin/' . $page . '?sort_by=' . $column . '&sort_by_direction=asc')->assertOk()->getContent();
+            $this->assertStringNotContainsString('sort_by=' . $column . '&', $html, $page);
+            $this->assertStringContainsString('sort_by=' . ['products' => 'slug', 'orders' => 'users_id', 'users' => 'email', 'supplier-categories' => 'source'][$page] . '&', $html, $page);
+        }
+    }
+
     public function test_requests_outside_the_cms_are_left_alone(): void
     {
         $filters = [['constraint' => 'update', 'value' => ['x', 'y']]];

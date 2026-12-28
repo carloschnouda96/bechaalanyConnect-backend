@@ -7,6 +7,9 @@
     }
 @endphp
 
+@php
+    \App\Support\DeletedCustomer::name($rows);
+@endphp
 @extends('cms::layouts/dashboard')
 
 @section('breadcrumb')
@@ -152,12 +155,12 @@
                                 @endphp
                                 <th>
                                     <a
-                                        {!! $page['server_side_pagination'] && $field['form_field'] != 'select multiple'
+                                        {!! $page['server_side_pagination'] && \App\Support\CmsListSort::offers($field)
                                             ? 'href="' . url(config('hellotree.cms_route_prefix') . '/' . $page['route'] . $appends_to_sort_query) . '"'
                                             : '' !!}>{{ str_replace(['_id', '_'], ['', ' '], $field['name']) }}</a>
                                     @if ($page['server_side_pagination'])
                                         <div
-                                            class="{{ $field['form_field'] != 'select multiple' ? 'sort-arrows' : '' }} position-relative d-inline {{ request('sort_by') == $field['name'] ? request('sort_by_direction') : '' }}">
+                                            class="{{ \App\Support\CmsListSort::offers($field) ? 'sort-arrows' : '' }} position-relative d-inline {{ request('sort_by') == $field['name'] ? request('sort_by_direction') : '' }}">
                                         </div>
                                     @endif
                                 </th>
