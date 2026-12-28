@@ -380,7 +380,10 @@ class SupplierCatalogSync
             }
             $seen[$externalId] = true;
 
-            $existing = SupplierCategory::where('source', $source)
+            // Drafts included: the unique (source, external_id) index covers them, so a draft
+            // missed here is inserted a second time and refused on every run.
+            $existing = SupplierCategory::withoutGlobalScope('cms_draft_flag')
+                ->where('source', $source)
                 ->where('external_id', $externalId)
                 ->first();
 

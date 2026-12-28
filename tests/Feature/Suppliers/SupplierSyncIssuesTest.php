@@ -133,6 +133,40 @@ class SupplierSyncIssuesTest extends TestCase
         $this->assertContains('good-two', $ids);
     }
 
+    /** Seen live: a category saved as a CMS draft was looked up through the draft scope, missed, and inserted again. */
+    public function test_a_category_saved_as_a_draft_is_refreshed_not_inserted_twice(): void
+    {
+        $connector = new FakeMappedConnector(self::SOURCE, [$this->dto('svc-1', 'Followers', 'twitter-followerrefill', 'Twitter - follower(Refill)')]);
+        (new SupplierCatalogSync())->sync($connector, true);
+        $rows = fn () => SupplierCategory::withoutGlobalScope('cms_draft_flag')->where('source', self::SOURCE)->where('external_id', 'twitter-followerrefill');
+        $rows()->update(['cms_draft_flag' => 1, 'name' => 'Old name']);
+
+        $sync = new SupplierCatalogSync();
+        $sync->sync($connector, true);
+
+        $this->assertSame([], $sync->issues());
+        $this->assertSame(1, $rows()->count());
+        $this->assertSame('Twitter - follower(Refill)', $rows()->value('name'));
+        $this->assertSame(1, (int) $rows()->value('cms_draft_flag'), 'the sync must not publish a draft');
+    }
+
+    public function test_rows_refused_for_their_type_import_once_the_product_type_is_corrected(): void
+    {
+        $product = Product::create(['slug' => 'retyped-' . uniqid(), 'subcategory_id' => $this->subcategory->id, 'product_type_id' => Product::TYPE_USER_ID, 'is_active' => 1]);
+        $connector = new FakeMappedConnector(self::SOURCE, [$this->dto('svc-1', 'Likes', 'likes', 'Instagram Likes')]);
+        $this->enable($connector, ['likes'], ['likes' => $product->id]);
+        $this->assertSame(1, (new SupplierCatalogSync())->sync($connector)['errors']);
+
+        $product->update(['product_type_id' => Product::TYPE_SOCIAL]);
+        $summary = (new SupplierCatalogSync())->sync($connector);
+
+        $this->assertSame(0, $summary['errors']);
+        $this->assertSame(1, $summary['created']);
+        $variation = ProductsVariation::where('product_id', $product->id)->firstOrFail();
+        $this->assertSame(1000, (int) $variation->unit_amount);
+        $this->assertGreaterThan(0, (float) $variation->price);
+    }
+
     public function test_the_command_prints_why_rows_were_refused_and_remembers_the_run(): void
     {
         $product = Product::create(['slug' => 'wrongtype-' . uniqid(), 'subcategory_id' => $this->subcategory->id, 'product_type_id' => Product::TYPE_CODE, 'is_active' => 1]);
